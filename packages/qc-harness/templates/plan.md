@@ -6,7 +6,8 @@ Approved-by: none
 
 ## Goal
 
-<!-- State the result and how to check it. -->
+<!-- State the result and how to check it.
+Name the requirement record this plan starts from, or write Skip grill: <reason>. -->
 
 ## Non-goals
 

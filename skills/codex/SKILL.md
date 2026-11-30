@@ -11,6 +11,8 @@ Claude owns design, briefs, approval, CI, merges, and issues. Codex writes code 
 
 ## Plan, then code
 
+Load `architecture:grilling-requirements` first. The plan and the brief start from its record, or quote the owner's "skip grill".
+
 1. Run `npx qc plan new <issue> <topic>`, fill it in, and get it approved. Give the brief `Plan: <file>` and `Task: <N>`.
 2. After a compaction, run `npx qc plan status <file>` for the next open task.
 3. Check a new issue or finding with `npx qc plan revalidate <file> <ref>` before you code it. Ask product questions with `npx qc ask`.

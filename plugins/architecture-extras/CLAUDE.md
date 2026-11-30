@@ -6,6 +6,7 @@ Each rule below is a skill the `architecture` plugin ships. Load it with the Ski
 
 | Skill | Load it |
 |---|---|
+| `architecture:grilling-requirements` | When the user gives a short or loose feature or change request, before you plan, write a brief, or edit code |
 | `architecture-extras:registering-work` | Before the first edit of any task in a repository that has an issue tracker |
 | `architecture-extras:reviewing-before-merge` | When the user runs `/code-review`, or before you decide that a pull request needs a review |
 | `architecture-extras:writing-plain-english` | Before you write documentation, an ADR, a commit message, a pull request or issue body, an issue comment, or a code comment |
@@ -16,6 +17,7 @@ Each rule below is a skill the `architecture` plugin ships. Load it with the Ski
 ## Always on
 
 - **Register the work.** Open a GitHub issue before the first edit of every task, in every repository that has an issue tracker. A small fix counts. `architecture-extras:registering-work` has the details.
+- **Grill before you build.** A non-trivial request gets a requirement record before a plan, a brief, or code. A trivial change skips it with one sentence. `architecture:grilling-requirements` has the details.
 - **Review before merge.** Every pull request gets a review before it merges. `architecture-extras:reviewing-before-merge` has the details.
 - **Prose in every reply.** `architecture-extras:writing-plain-english` is the full standard. Every reply follows this core:
   - Lead with the answer or the result. Write no preamble, never restate the request, and do not close with a summary.

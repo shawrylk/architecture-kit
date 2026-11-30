@@ -16,6 +16,8 @@ After a compaction, use `qc plan status` to find the next open task.
 
 ## What a plan holds
 
+For a non-trivial change, the Goal names the requirement record from `architecture:grilling-requirements`, or `Skip grill: <reason>`.
+
 The header has `Issue: #N`, `Status: draft`, and `Approved-by: none`.
 The status is `draft`, `approved`, or `needs-approval`.
 Use the sections Goal, Non-goals, Services, Catalog, Change log, and Tasks.
