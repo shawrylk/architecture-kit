@@ -1,4 +1,4 @@
-// Three-line powerline status line for Claude Code.
+// Powerline status line of up to four lines for Claude Code.
 // Needs a Nerd Font in the terminal for the branch, arrow and building
 // glyphs (U+E0A0, U+E0B0, U+F1AD); every other icon is plain Unicode.
 'use strict';
@@ -86,24 +86,125 @@ function gitInfo(dir) {
     }
   }
 
+  const head = branch;
   if (!branch || branch === '(detached)') {
     if (/^[a-f0-9]+$/.test(oid)) branch = oid.slice(0, 7);
   }
 
-  return { branch, ahead, behind, dirty };
+  return { branch, ahead, behind, dirty, named: Boolean(head) && head !== '(detached)' };
 }
 
 // Let git resolve symlinks, linked worktrees, and repository environment variables.
-function gitCommonDir(dir) {
+const commonDirs = new Map();
+function gitCommonDir(dir, timeout = 500) {
+  if (commonDirs.has(dir)) return commonDirs.get(dir);
   try {
     const output = execFileSync(
       'git',
       ['-C', dir, 'rev-parse', '--is-inside-work-tree', '--path-format=absolute', '--git-common-dir'],
-      { stdio: ['ignore', 'pipe', 'ignore'], timeout: 500 }
+      { stdio: ['ignore', 'pipe', 'ignore'], timeout }
     ).toString();
     const separator = output.indexOf('\n');
     const commonDir = output.slice(separator + 1).replace(/\n$/, '');
-    return separator >= 0 && output.slice(0, separator) === 'true' ? commonDir || null : null;
+    const found = separator >= 0 && output.slice(0, separator) === 'true' ? commonDir || null : null;
+    if (found) commonDirs.set(dir, found);
+    return found;
+  } catch { return null; }
+}
+
+// ---- CI state of the pull request of the current branch -------------------
+// The status line only reads a cache file. A detached child asks `gh` and
+// writes the cache, at most once per CI_REFRESH_MS, so a slow network never
+// delays a render. The cache holds counts only: no token, no check name.
+const CI_REFRESH_MS = 60 * 1000;
+const CI_STALE_MS = 10 * 60 * 1000;
+const CI_FAIL = new Set(['FAILURE', 'CANCELLED', 'TIMED_OUT', 'ERROR', 'ACTION_REQUIRED', 'STARTUP_FAILURE', 'STALE']);
+
+function ciCacheFile(commonDir) { return path.join(commonDir, 'qc', 'statusline-ci.json'); }
+
+function readCiCache(file) {
+  try {
+    const cache = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return cache && typeof cache === 'object' && !Array.isArray(cache) ? cache : {};
+  } catch { return {}; }
+}
+
+function writeCiCache(file, cache) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const temporary = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(temporary, JSON.stringify(cache));
+  fs.renameSync(temporary, file);
+}
+
+// Counts the checks of one `statusCheckRollup`: a check run has status and conclusion, a commit status has state.
+function countChecks(rollup) {
+  const counts = { ok: 0, run: 0, fail: 0, total: 0 };
+  for (const check of Array.isArray(rollup) ? rollup : []) {
+    const result = check?.status && check.status !== 'COMPLETED' ? 'RUN' : check?.conclusion || check?.state || 'RUN';
+    counts.total += 1;
+    if (CI_FAIL.has(result)) counts.fail += 1;
+    else if (['RUN', 'PENDING', 'EXPECTED', 'QUEUED', 'IN_PROGRESS'].includes(result)) counts.run += 1;
+    else counts.ok += 1;
+  }
+  return counts;
+}
+
+// The child process: asks `gh` and writes the entry of one branch. Every failure writes an empty entry.
+function refreshCi(dir, branch, file) {
+  const gh = process.env.QC_STATUSLINE_GH || 'gh';
+  const ask = (args) => JSON.parse(execFileSync(gh, args, { cwd: dir, stdio: ['ignore', 'pipe', 'ignore'], timeout: 20000, windowsHide: true }).toString());
+  const entry = { at: Date.now() };
+  try {
+    const pull = ask(['pr', 'view', branch, '--json', 'state,statusCheckRollup']);
+    if (pull?.state === 'OPEN') {
+      entry.checks = countChecks(pull.statusCheckRollup);
+      try {
+        // This call needs admin access to the repository. Without it, the segment shows no runner count.
+        const runners = ask(['api', 'repos/{owner}/{repo}/actions/runners?per_page=100']).runners;
+        const online = (Array.isArray(runners) ? runners : []).filter((runner) => runner?.status === 'online');
+        if (online.length) entry.runners = { busy: online.filter((runner) => runner.busy === true).length, idle: online.filter((runner) => runner.busy !== true).length };
+      } catch { /* no access or no runner: show the checks alone */ }
+    }
+  } catch { /* no pull request, no gh or no network: the empty entry shows nothing */ }
+  const now = Date.now();
+  const cache = readCiCache(file);
+  for (const key of Object.keys(cache)) if (!(now - Number(cache[key]?.at) < 86400000)) delete cache[key];
+  cache[branch] = entry;
+  writeCiCache(file, cache);
+}
+
+function ciText(entry) {
+  const checks = entry?.checks;
+  if (!checks || !Number.isFinite(checks.total) || checks.total <= 0) return null;
+  let text = 'CI green';
+  if (checks.run > 0) text = `CI ${checks.ok}/${checks.total} ok, ${checks.run} run${checks.fail > 0 ? `, ${checks.fail} fail` : ''}`;
+  else if (checks.fail > 0) text = `CI red, ${checks.fail} fail`;
+  const runners = entry.runners;
+  if (runners && Number.isFinite(runners.busy) && Number.isFinite(runners.idle)) text += ` · runners ${runners.busy} busy, ${runners.idle} idle`;
+  return { text, color: checks.fail > 0 ? RED : checks.run > 0 ? AMBER : GREEN };
+}
+
+function ciSegment(dir, git) {
+  try {
+    if (process.env.QC_STATUSLINE_CI === '0' || !git?.named) return null;
+    const commonDir = gitCommonDir(dir, 250);
+    if (!commonDir) return null;
+    // A repository without a remote has no pull request: start no child there.
+    if (!/^\[remote /m.test(fs.readFileSync(path.join(commonDir, 'config'), 'utf8'))) return null;
+    const file = ciCacheFile(commonDir);
+    const cache = readCiCache(file);
+    const entry = cache[git.branch];
+    const now = Date.now();
+    const age = now - Number(entry?.at);
+    const asked = now - Number(entry?.asked);
+    if (!(age < CI_REFRESH_MS) && !(asked < CI_REFRESH_MS)) {
+      // Record the request first, so a failed or slow child still starts at most once per interval.
+      cache[git.branch] = { ...(entry || {}), asked: now };
+      writeCiCache(file, cache);
+      const { spawn } = require('child_process');
+      spawn(process.execPath, [__filename, '--refresh-ci', dir, git.branch, file], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+    }
+    return age < CI_STALE_MS ? ciText(entry) : null;
   } catch { return null; }
 }
 
@@ -180,12 +281,34 @@ function boxBar(pct) {
   return '▮'.repeat(filled) + '▯'.repeat(10 - filled);
 }
 
-// Context against the auto-compact window (autoCompactWindow in settings.json), not the model's 1M window.
-const COMPACT_WINDOW = 233000;
-function contextText(pct, size) {
-  if (typeof size !== 'number' || size <= 0) return `◔ ${Math.round(pct)}%`;
+// Context against the auto-compact window: the last autoCompactWindow in user, project and local settings, else the model window.
+function compactWindow(projectDir, size) {
+  const home = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
+  const files = [path.join(home, 'settings.json')];
+  if (projectDir) files.push(path.join(projectDir, '.claude', 'settings.json'), path.join(projectDir, '.claude', 'settings.local.json'));
+  let value = null;
+  for (const file of files) {
+    let text;
+    try { text = fs.readFileSync(file, 'utf8'); } catch { continue; /* a missing settings file sets nothing */ }
+    try {
+      const v = JSON.parse(text).autoCompactWindow;
+      if (typeof v === 'number' && v > 0) value = v;
+    } catch { /* a broken settings file sets nothing here */ }
+  }
+  return typeof size === 'number' && size > 0 ? Math.min(value ?? size, size) : value;
+}
+function contextText(pct, size, projectDir) {
+  const window = compactWindow(projectDir, size);
+  if (typeof size !== 'number' || size <= 0 || !window) return `◔ ${Math.round(pct)}%`;
   const used = (pct / 100) * size;
-  return `◔ ${Math.round(used / 1000)}K/${COMPACT_WINDOW / 1000}K (${Math.round((used / COMPACT_WINDOW) * 100)}%)`;
+  return `◔ ${Math.round(used / 1000)}K/${Math.round(window / 1000)}K (${Math.round((used / window) * 100)}%)`;
+}
+
+// Red at 80% of the auto-compact window: the user asked for a warning there.
+function contextColor(pct, size, projectDir) {
+  const window = compactWindow(projectDir, size);
+  if (typeof size !== 'number' || size <= 0 || !window) return pct >= 80 ? RED : SLATE;
+  return ((pct / 100) * size) / window >= 0.8 ? RED : SLATE;
 }
 
 // The fraction of the seven-day window elapsed so far, as a percentage, so
@@ -313,6 +436,120 @@ function codexSegment(nowSec) {
   }
 }
 
+// ---- agy (Antigravity CLI) quota ------------------------------------------
+// agy's own status line script writes quota_cache.json whenever agy runs.
+const AGY_DIR = path.join(os.homedir(), '.gemini');
+const AGY_CACHE = path.join(AGY_DIR, 'antigravity-cli', 'quota_cache.json');
+const AGY_ACCOUNTS = path.join(AGY_DIR, 'google_accounts.json');
+
+function agyReset(sec) {
+  if (sec < 3600) return `${Math.max(1, Math.round(sec / 60))}m`;
+  if (sec < 48 * 3600) return `${Math.round(sec / 3600)}h`;
+  return `${(sec / 86400).toFixed(1)}d`.replace('.0d', 'd');
+}
+
+function agyAge(sec) {
+  if (sec < 60) return 'now';
+  if (sec < 3600) return `${Math.floor(sec / 60)}m ago`;
+  if (sec < 86400) return `${Math.floor(sec / 3600)}h ago`;
+  return `${Math.floor(sec / 86400)}d ago`;
+}
+
+function agySegment(nowSec) {
+  try {
+    let account = '';
+    try {
+      const email = JSON.parse(fs.readFileSync(AGY_ACCOUNTS, 'utf8'))?.active;
+      if (typeof email === 'string') account = email.split('@')[0];
+    } catch { /* account is optional */ }
+    const prefix = `✦ agy${account ? ` ${account}` : ''}`;
+
+    // A machine without agy has no cache folder: show nothing there.
+    if (!fs.existsSync(path.dirname(AGY_CACHE))) return null;
+    let cache;
+    try { cache = JSON.parse(fs.readFileSync(AGY_CACHE, 'utf8')); } catch { /* missing */ }
+    const quota = cache?.quota;
+    if (!quota || typeof quota !== 'object' || typeof cache.updated !== 'number') {
+      return { text: `${prefix} · n/a`, color: DARK_GREY };
+    }
+    const age = Math.max(0, nowSec - cache.updated);
+    const buckets = [['gemini-5h', '5h'], ['gemini-weekly', 'wk'], ['3p-5h', '3p 5h'], ['3p-weekly', '3p wk']];
+    const parts = [];
+    let minLeft = 100;
+    for (const [key, label] of buckets) {
+      const b = quota[key];
+      if (!b || typeof b.remaining_fraction !== 'number') continue;
+      const left = Math.max(0, Math.min(100, Math.round(b.remaining_fraction * 100)));
+      minLeft = Math.min(minLeft, left);
+      const resetIn = (b.reset_in_seconds || 0) - age;
+      const reset = left <= 35 && resetIn > 0 ? ` ⟳${agyReset(resetIn)}` : '';
+      parts.push(`${label} ${left}%${reset}`);
+    }
+    if (parts.length === 0) return { text: `${prefix} · n/a`, color: DARK_GREY };
+    const color = minLeft > 50 ? GREEN : minLeft >= 20 ? AMBER : RED;
+    return { text: `${prefix} · ${parts.join(' · ')} · ${agyAge(age)}`, color };
+  } catch {
+    return null;
+  }
+}
+
+// Fleet line: each node of the qc fleet with its job counts (running, done, failed), read from <repo>/.git/qc/fleet.
+function fleetSegments(startDir) {
+  try {
+    let dir = startDir, base = null;
+    for (let i = 0; i < 8 && dir; i += 1) {
+      const candidate = path.join(dir, '.git', 'qc', 'fleet');
+      if (fs.existsSync(path.join(candidate, 'peers.json'))) { base = candidate; break; }
+      const parent = path.dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+    if (!base) return null;
+    const read = (name) => { try { return JSON.parse(fs.readFileSync(path.join(base, name), 'utf8')); } catch { return {}; } };
+    const peers = read('peers.json'), jobs = Object.values(read('jobs.json')), self = read('node.json');
+    const ids = Object.keys(peers).sort();
+    if (!ids.length) return null;
+    const now = Date.now();
+    const leaderId = ids.find((id) => peers[id]?.leader === true) || (self.leader === true ? ids.find((id) => now - Number(peers[id]?.time) < 5000) : null);
+    return ids.map((id) => {
+      const peer = peers[id] || {};
+      const up = now - Number(peer.time) < 120000;
+      const mine = jobs.filter((job) => job.node === id && !String(job.id).startsWith('cap-'));
+      let running = mine.filter((job) => ['started', 'queued', 'sent'].includes(job.state)).length;
+      let bad = mine.filter((job) => ['stopped', 'failed', 'lost', 'cancelled'].includes(job.state)).length;
+      let done = mine.length - running - bad, shipping = 0;
+      // The leader also runs local Codex loops: count the run folders of today by the last line of loop.status.
+      if (self.leader === true && id === leaderId) {
+        const runs = path.join(base, '..', 'runs');
+        let groups = [];
+        try { groups = fs.readdirSync(runs).filter((name) => /^\d{4}-/.test(name)); } catch { /* no local runs */ }
+        for (const group of groups) {
+          for (const run of fs.readdirSync(path.join(runs, group))) {
+            const file = path.join(runs, group, run, 'loop.status');
+            let stat; try { stat = fs.statSync(file); } catch { continue; }
+            if (now - stat.mtimeMs > 86400000) continue;
+            const last = fs.readFileSync(file, 'utf8').trim().split('\n').pop() || '';
+            if (/^STOP|^SCOUT exit [1-9]/.test(last)) bad += 1; else if (/^(DONE|INT MERGED|SCOUT exit 0)/.test(last)) done += 1; else if (/^(INT |PEER |PUSH )/.test(last)) shipping += 1; else if (/^REPUSH exit [1-9]/.test(last)) bad += 1; else if (/^(IMPLEMENT|SCOUT start|implement|loop-)/.test(last) && now - stat.mtimeMs < 7200000) running += 1;
+          }
+        }
+      }
+      const os = { darwin: 'mac', win32: 'win', linux: 'linux' }[peer.os] || peer.os || '?';
+      // The leader runs local Codex runs that the fleet does not count as jobs.
+      const max = peer.jobs?.max, live = typeof peer.jobs?.live === 'number' && id === leaderId ? Math.max(peer.jobs.live, running) : peer.jobs?.live;
+      const slots = typeof live === 'number' && typeof max === 'number' ? ` ${live}/${max}` : '';
+      return {
+        text: `${up ? '●' : '○'} ${id}${id === leaderId ? '★' : ''} ${os}${slots} ▶${running}${shipping ? ` ⇪${shipping}` : ''} ✓${done} ✗${bad}`,
+        color: !up ? DARK_GREY : bad > done + running ? AMBER : GREEN,
+      };
+    });
+  } catch { return null; }
+}
+
+if (process.argv?.[2] === '--refresh-ci') {
+  try { refreshCi(process.argv[3], process.argv[4], process.argv[5]); } catch { /* the next render asks again */ }
+  process.exit(0);
+}
+
 let raw = '';
 process.stdin.on('data', (d) => { raw += d; }).on('end', () => {
   let j = {};
@@ -340,8 +577,9 @@ process.stdin.on('data', (d) => { raw += d; }).on('end', () => {
   const line1 = [
     { text: tildePath(dir), color: ORANGE_BROWN },
     git ? { text: gitSegmentText(git), color: DARK_GREY } : null,
+    ciSegment(dir, git),
     fleetSegment(dir),
-    typeof ctxPct === 'number' ? { text: contextText(ctxPct, j.context_window?.context_window_size), color: SLATE } : null,
+    typeof ctxPct === 'number' ? { text: contextText(ctxPct, j.context_window?.context_window_size, j.workspace?.project_dir || dir), color: contextColor(ctxPct, j.context_window?.context_window_size, j.workspace?.project_dir || dir) } : null,
   ];
 
   const line2 = [
@@ -372,8 +610,11 @@ process.stdin.on('data', (d) => { raw += d; }).on('end', () => {
     { text: `${BUILDING_ICON} ${path.basename(configDir())}`, color: BLUE },
     weeklyPace,
     codexSegment(nowSec),
+    agySegment(nowSec),
   ];
 
-  const out = [renderLine(line1), renderLine(line2), renderLine(line3)].filter(Boolean).join('\n');
+  const line4 = fleetSegments(j.workspace?.project_dir || dir) || [];
+
+  const out = [renderLine(line1), renderLine(line2), renderLine(line3), renderLine(line4)].filter(Boolean).join('\n');
   process.stdout.write(out);
 });
