@@ -44,7 +44,7 @@ For Codex jobs, start `qc fleet worker` on each node and send briefs with `qc fl
 
 The core plugin has no plugin dependency. The marketplace still offers `ai-chat-assistant` as a separate install.
 
-Core includes agents `codex`, `sdd-reviewer` and `sdd-branch-reviewer`, skill `codex`, and command `fleet`.
+Core includes agents `codex`, `sdd-reviewer` and `sdd-branch-reviewer`, skills `codex` and `lane-lead`, and command `fleet`.
 Its hooks are `comment-watch` on UserPromptSubmit and PostToolUse, `merge-guard` on PreToolUse, PostToolUse and PostToolUseFailure,
 `context-watch` on UserPromptSubmit and PostToolUse, and `bash-command-guard` on PreToolUse. Core has no Stop hook.
 On a Codex usage limit (exit 2), stop new starts and tell the owner.
@@ -230,6 +230,23 @@ Run `qc user-config apply` to merge them, or `qc user-config check` to report dr
 Organization lines in `autoMode.environment` stay on each machine when the kit lacks their labels.
 `qc user-config capture` copies every environment line into the kit file.
 Remove private lines before you commit captured settings.
+
+## Lane lead scripts
+
+The `lane-lead` skill holds the rules for the lead of a multi-lane Codex run. Its scripts are in `skills/lane-lead/scripts/`.
+Each script takes its paths as arguments and reads the repository root from git.
+
+| Use it when | Command |
+|---|---|
+| One issue part must go through implement, review and fix until a review approves it | `npx qc codex-loop --dir <run dir> --brief <name>` |
+| A review approved a branch and you need proof before the ship | `lead-check.sh <base ref> <worktree>...` |
+| Some reviewed branches must ship as one candidate | `build-candidate.sh <name> <base branch> <branch>...` |
+| All run slots are full and one more run must wait | `start-when-free.sh --max <n> -- <command>...` |
+
+`qc codex-loop` writes a fix brief with no changed-line limit. `codex.maxDiffLines` is `0` by default, so no run has a line limit unless a repository sets one.
+`lead-check.sh` runs the test files that the branch changed on a real database, then the type check. Set `LEAD_TEST_CMD` and `LEAD_TYPECHECK_CMD` for your repository.
+`build-candidate.sh` skips a branch with a conflict and lists it. Run the whole test suite on the candidate before it ships.
+`start-when-free.sh` counts live runs by their `--dir` value and starts the command when the count is under the limit.
 
 ## Tests
 

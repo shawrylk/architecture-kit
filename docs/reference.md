@@ -34,7 +34,7 @@ claude plugin install architecture@architecture-kit
 
 The core plugin has no plugin dependency. The marketplace still offers `ai-chat-assistant` as a separate install.
 
-Core includes agents `codex`, `sdd-reviewer` and `sdd-branch-reviewer`, skill `codex`, and command `fleet`.
+Core includes agents `codex`, `sdd-reviewer` and `sdd-branch-reviewer`, skills `codex` and `lane-lead`, and command `fleet`.
 Its hooks are `comment-watch` on UserPromptSubmit and PostToolUse, `merge-guard` on PreToolUse, PostToolUse and PostToolUseFailure,
 `context-watch` on UserPromptSubmit and PostToolUse, and `bash-command-guard` on PreToolUse. Core has no Stop hook.
 On a Codex usage limit (exit 2), stop new starts and tell the owner.
@@ -309,6 +309,12 @@ They also deny `Read` of every file in `~/.ssh`.
 `.env.example` stays readable. Shell reads still need the operating system sandbox.
 The `statusLine.command` stays `node "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/statusline.js"`.
 The status line needs a Nerd Font for its powerline glyphs.
+The context segment reads `autoCompactWindow` from the user, project and local settings, and turns red at 80% of that window.
+The CI segment follows the git segment. For a named branch with a remote, it shows the checks of the open pull request: `CI 12/14 ok, 1 run, 1 fail`, `CI green` or `CI red, 2 fail`.
+When the repository has online self-hosted runners and `gh` can list them, the segment adds `runners <n> busy, <n> idle`. That list needs admin access to the repository.
+A render reads only the cache file `qc/statusline-ci.json` in the git common directory. A detached child asks `gh` at most once per 60 seconds, so a render never waits for the network.
+The segment shows nothing without an open pull request, when `gh` fails, or when the cache is older than ten minutes. The cache holds counts only. `QC_STATUSLINE_CI=0` turns the segment off.
+A machine with the `agy` quota cache gets an `agy` segment on the third line. A checkout with fleet peers gets a fourth line with one segment per node and its job counts.
 The fleet segment shows the configured fleet name after git, with `leader` for a live leader or `off` when no live node runs in the checkout.
 From the same fleet state directory, `pairing.json` adds `join? <id> <code>` for the newest pending request when the fleet has a secret (plus `+<n>` for other pending requests), or `joining <leaderId> <code>` for the newest pending offer without a secret; entries older than ten minutes and bad or missing files add nothing.
 With valid fleet settings, one `git rev-parse` call decides whether the directory is inside a work tree and resolves the common directory with a 500 ms timeout, honoring symlinks, `GIT_DIR`, and `GIT_WORK_TREE`. The common directory retains embedded newlines in checkout paths. The mark is independent of `git status`; a lookup error or a directory outside a work tree, including inside `.git`, leaves the name without a mark.
@@ -1035,7 +1041,7 @@ Scope includes committed, staged, worktree and untracked files; both rename path
 Windows backslashes normalize to slashes. Plain Paths entries own a file or folder; glob entries use repository matching rules.
 Added `dependencies`/`devDependencies` keys, including aliases, need their exact package names in Design; existing-key version edits do not.
 Invalid manifest JSON fails closed. Changed lines count additions plus deletions, including untracked text.
-`codex.maxDiffLines` defaults to `400`; exceeding it exits `4` with “split the issue”. Other shape problems also exit `4` with the path or package name.
+`codex.maxDiffLines` defaults to `0`, which sets no line limit. A positive value sets a limit; exceeding it exits `4` with “split the issue”. Other shape problems also exit `4` with the path or package name.
 Completion means the last non-empty progress line equals `ALL TASKS DONE` after trimming whitespace.
 
 The tests role counts added lines matching `^\s*(test|it)(\.only|\.skip)?\(` in test files, including untracked files.
@@ -1118,7 +1124,7 @@ The runner validates the worktree's brief and Codex settings before launch:
 | `codex.requirePlan` | boolean, default `false`; a first implement needs `Plan:` and `Task:` of an approved plan; see `docs/plans.md` |
 | `plan.dir` | `"docs/plans"`; where `qc plan new` writes plans |
 | `plan.fileLines` | positive whole number, default `500`; the soft line limit per file; a task `Split:` line allows more |
-| `codex.maxDiffLines` | positive whole number, default `400` |
+| `codex.maxDiffLines` | `0` (no limit, the default) or a positive whole number |
 | `tests.maxNewCases` | nonnegative whole number, default `8`; added cases allowed in a tests job |
 | `tests.maxExtraCases` | nonnegative whole number, default `4`; added cases allowed in an implement job with locked tests |
 | `tests.command` | non-empty argv array of non-empty strings, default `["node", "--test"]`; the runner appends test file paths |
