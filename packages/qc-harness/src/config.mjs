@@ -40,7 +40,7 @@ export const defaults = {
     maxRuns: 2,
     requireApproval: false,
     requirePlan: false,
-    maxDiffLines: 400,
+    maxDiffLines: 0,
   },
 
   plan: { dir: "docs/plans", fileLines: 500 },

@@ -47,6 +47,7 @@ test("the plugin contains exactly the global skills and the kit skills", () => {
     "architecture",
     "codex",
     "enforcement",
+    "lane-lead",
     "security",
     "swarm",
   ].sort());

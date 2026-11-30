@@ -125,3 +125,11 @@ falls back to defaults rather than being told it has no config.
   the same code path the installed plugin runs.
 - `plugins/architecture-extras/commands/adopt.md` is agent-driven, not a CLI path, so nothing here exercises it.
 - Config toggles were spot-checked (one gate off → `enforcement-map` fails), not swept per knob.
+
+## Lessons from a multi-lane bug-fix run, 2026-11-30
+
+- **No changed-line limit.** `codex.maxDiffLines` now defaults to `0` (off). A hard limit of 400 lines made workers stop half done and refuse a higher limit from the lead. A repository can still set a positive limit. The fix brief of `qc codex-loop` says "No changed-line limit applies".
+- **A review verdict is not proof.** The new `lane-lead` skill tells the lead to read the client call site, run the changed tests on a real database, and run the whole suite on each candidate branch. A related-tests gate missed tests that a merged behavior change made stale.
+- **Scope.** A worker must not choose a behavior that the issue does not name. The worker writes the question in its report.
+- **Scripts.** `skills/lane-lead/scripts/` holds `lead-check.sh`, `build-candidate.sh` and `start-when-free.sh`. The README says when to use each.
+- **Status line.** The kit copy now has the dynamic context window, the `agy` segment, the fleet line and a CI segment. The CI segment reads a cache and never waits for `gh`.

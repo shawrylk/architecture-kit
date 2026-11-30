@@ -59,8 +59,8 @@ function dependencyProblems(file, originalOf, versions, design) {
   return [...problems];
 }
 
-/** Branch: checks every changed path, manifest addition and added/deleted line against a frozen brief. */
-export function checkDiffShape({ worktree, base, baseRef, paths, design = "", maxDiffLines = 400 }) {
+/** Branch: checks every changed path, manifest addition and added/deleted line against a frozen brief. A `maxDiffLines` of 0 sets no line limit. */
+export function checkDiffShape({ worktree, base, baseRef, paths, design = "", maxDiffLines = 0 }) {
   const git = (...args) => execFileSync("git", ["--literal-pathspecs", ...args], { cwd: worktree, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 });
   const empty = git("hash-object", "-w", "-t", "tree", "--stdin").trim();
   const contains = (ancestor, revision) => {
@@ -157,6 +157,6 @@ export function checkDiffShape({ worktree, base, baseRef, paths, design = "", ma
     } catch (error) { problems.push(error.message); }
   }
   const lines = [...totals.values()].reduce((sum, count) => sum + count, 0);
-  if (lines > maxDiffLines) problems.push(`${lines} changed lines exceeds codex.maxDiffLines ${maxDiffLines}; split the issue`);
+  if (maxDiffLines > 0 && lines > maxDiffLines) problems.push(`${lines} changed lines exceeds codex.maxDiffLines ${maxDiffLines}; split the issue`);
   return { problems: [...new Set(problems)] };
 }
