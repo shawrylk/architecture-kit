@@ -229,3 +229,100 @@ test("reads the common directory from a linked worktree and nested folder", t =>
   f.node({ pid: process.pid, leader: true });
   assert.match(f.run(nested), /fleet dev-1 leader /);
 });
+
+function ciFixture(t) {
+  const f = fixture(t);
+  execFileSync("git", ["-C", f.cwd, "remote", "add", "origin", "https://example.invalid/owner/repo.git"]);
+  const branch = execFileSync("git", ["-C", f.cwd, "symbolic-ref", "--short", "HEAD"], { encoding: "utf8" }).trim();
+  const cache = path.join(f.cwd, ".git", "qc", "statusline-ci.json");
+  const seed = entry => { mkdirSync(path.dirname(cache), { recursive: true }); writeFileSync(cache, JSON.stringify({ [branch]: entry })); };
+  const fakeGh = body => {
+    const file = path.join(f.root, "fake-gh");
+    writeFileSync(file, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    return file;
+  };
+  return { ...f, branch, cache, seed, fakeGh, entry: () => JSON.parse(readFileSync(cache, "utf8"))[branch] };
+}
+const checks = (ok, run, fail) => ({ ok, run, fail, total: ok + run + fail });
+
+test("shows no CI state and starts no refresh in a repository without a remote", t => {
+  const f = fixture(t);
+  assert.doesNotMatch(f.run(), /CI /);
+  assert.throws(() => readFileSync(path.join(f.cwd, ".git", "qc", "statusline-ci.json")), /ENOENT/);
+});
+
+test("shows running, green and red CI states from a fresh cache, after the git segment", t => {
+  const f = ciFixture(t);
+  f.seed({ at: Date.now(), checks: checks(12, 1, 1) });
+  assert.match(f.run(), new RegExp(`${f.branch}[^\\n]* CI 12/14 ok, 1 run, 1 fail `));
+  f.seed({ at: Date.now(), checks: checks(3, 2, 0) });
+  assert.match(f.run(), / CI 3\/5 ok, 2 run /);
+  f.seed({ at: Date.now(), checks: checks(14, 0, 0) });
+  assert.match(f.run(), / CI green /);
+  f.seed({ at: Date.now(), checks: checks(12, 0, 2) });
+  assert.match(f.run(), / CI red, 2 fail /);
+});
+
+test("adds the busy and idle self-hosted runner counts when the cache holds them", t => {
+  const f = ciFixture(t);
+  f.seed({ at: Date.now(), checks: checks(2, 0, 0), runners: { busy: 3, idle: 1 } });
+  assert.match(f.run(), / CI green · runners 3 busy, 1 idle /);
+});
+
+test("shows no CI state for an empty entry, a stale entry, zero checks, or the off switch", t => {
+  const f = ciFixture(t);
+  for (const entry of [
+    { at: Date.now() },
+    { at: Date.now(), checks: checks(0, 0, 0) },
+    { at: Date.now() - 11 * 60 * 1000, asked: Date.now(), checks: checks(5, 0, 0) },
+  ]) {
+    f.seed(entry);
+    assert.doesNotMatch(f.run(), /CI /, JSON.stringify(entry));
+  }
+  f.seed({ at: Date.now(), checks: checks(5, 0, 0) });
+  assert.doesNotMatch(f.run(f.cwd, { QC_STATUSLINE_CI: "0" }), /CI /);
+});
+
+test("serves a cache entry between one and ten minutes old and asks for one refresh per minute", t => {
+  const f = ciFixture(t);
+  const asked = Date.now() - 1000;
+  f.seed({ at: Date.now() - 5 * 60 * 1000, asked, checks: checks(4, 0, 0) });
+  assert.match(f.run(), / CI green /);
+  assert.equal(f.entry().asked, asked);
+});
+
+test("the refresh counts check runs and commit statuses, counts online runners, and stores no token", { skip: process.platform === "win32" }, t => {
+  const f = ciFixture(t);
+  const rollup = [
+    { status: "COMPLETED", conclusion: "SUCCESS" }, { status: "COMPLETED", conclusion: "SKIPPED" }, { state: "SUCCESS" },
+    { status: "IN_PROGRESS", conclusion: "" }, { status: "QUEUED" }, { state: "PENDING" },
+    { status: "COMPLETED", conclusion: "FAILURE" }, { state: "ERROR" },
+  ];
+  const runners = [{ status: "online", busy: true }, { status: "online", busy: false }, { status: "online", busy: false }, { status: "offline", busy: false }];
+  const gh = f.fakeGh(`if [ "$1" = pr ]; then echo '${JSON.stringify({ state: "OPEN", statusCheckRollup: rollup })}'; else echo '${JSON.stringify({ runners })}'; fi`);
+  const refresh = extra => spawnSync(process.execPath, [path.join(f.home, "statusline.cjs"), "--refresh-ci", f.cwd, f.branch, f.cache],
+    { env: { ...process.env, GH_TOKEN: "secret-token-value", QC_STATUSLINE_GH: gh, ...extra }, encoding: "utf8" });
+  const result = refresh();
+  assert.equal(result.status, 0); assert.equal(result.stdout + result.stderr, "");
+  assert.deepEqual(f.entry().checks, { ok: 3, run: 3, fail: 2, total: 8 });
+  assert.deepEqual(f.entry().runners, { busy: 1, idle: 2 });
+  assert.doesNotMatch(readFileSync(f.cache, "utf8"), /secret-token-value/);
+  assert.match(f.run(), / CI 3\/8 ok, 3 run, 2 fail · runners 1 busy, 2 idle /);
+  for (const body of ["exit 1", `echo '${JSON.stringify({ state: "MERGED", statusCheckRollup: rollup })}'`]) {
+    assert.equal(refresh({ QC_STATUSLINE_GH: f.fakeGh(body) }).status, 0);
+    assert.equal(f.entry().checks, undefined, body);
+    assert.doesNotMatch(f.run(), /CI /, body);
+  }
+});
+
+test("a render does not wait for gh: it records the request, and a later render shows the result", { skip: process.platform === "win32" }, async t => {
+  const f = ciFixture(t);
+  const gh = f.fakeGh(`sleep 1; if [ "$1" = pr ]; then echo '${JSON.stringify({ state: "OPEN", statusCheckRollup: [{ state: "SUCCESS" }] })}'; else exit 1; fi`);
+  assert.doesNotMatch(f.run(f.cwd, { QC_STATUSLINE_GH: gh }), /CI /);
+  const first = f.entry();
+  assert.ok(first.asked > 0); assert.equal(first.at, undefined);
+  f.run(f.cwd, { QC_STATUSLINE_GH: gh });
+  assert.equal(f.entry().asked, first.asked);
+  for (let i = 0; i < 100 && f.entry().at === undefined; i++) await new Promise(resolve => setTimeout(resolve, 100));
+  assert.match(f.run(f.cwd, { QC_STATUSLINE_GH: gh }), / CI green /);
+});

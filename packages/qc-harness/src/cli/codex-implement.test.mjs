@@ -2043,6 +2043,7 @@ test("approval is opt-in; Design is fixed and approval paths resolve beside the 
     for (const mode of ["design", "limit"]) {
       const f = setup(t);
       writeFileSync(f.brief, `${VALID_BRIEF}Paths: \`package.json\`\n## Design\nDependencies: none\n`);
+      writeFileSync(path.join(f.worktree, "qc.config.json"), JSON.stringify({ codex: { maxDiffLines: 400 } }));
       let calls = 0;
       assert.equal(await runCodexImplement([...f.argv, "--max-runs", "2"], { say: quiet, out: quiet, run: async () => {
         if (++calls === 1) {
@@ -2069,7 +2070,7 @@ test("role defaults, review alias, conflicts and explicit resume", async (t) => 
   assert.throws(() => parseArgs([...f.argv, "--role", "unknown"]), /role/);
   assert.throws(() => parseArgs([...f.argv, "--role", "review", "--effort", "high"]), /effort/);
   assert.equal(parseArgs([...f.argv, "--resume", "thread-id"]).resume, "thread-id");
-  for (const [key, value] of [["requireApproval", "yes"], ["maxDiffLines", 0], ["maxDiffLines", 1.5]]) {
+  for (const [key, value] of [["requireApproval", "yes"], ["maxDiffLines", -1], ["maxDiffLines", 1.5]]) {
     const f = setup(t);
     writeFileSync(path.join(f.worktree, "qc.config.json"), JSON.stringify({ codex: { [key]: value } }));
     const messages = [];

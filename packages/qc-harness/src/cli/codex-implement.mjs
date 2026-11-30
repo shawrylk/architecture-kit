@@ -176,10 +176,12 @@ function pluginOverrides(env, disablePlugins) {
 function codexSettingsOf(worktree) {
   const codex = load(worktree).codex;
   if (!codex || typeof codex !== "object" || Array.isArray(codex)) throw new Error("codex in qc.config.json must be an object");
-  for (const key of ["compactTokens", "briefMaxLines", "briefMaxSteps", "maxRuns", "maxDiffLines"]) {
+  for (const key of ["compactTokens", "briefMaxLines", "briefMaxSteps", "maxRuns"]) {
     const value = codex[key];
     if (!Number.isInteger(value) || value < 1) throw new Error(`codex.${key} in qc.config.json must be a positive whole number, got ${JSON.stringify(value)}`);
   }
+  // A hard line limit made workers stop half done, so the limit is off (0) unless a repository sets one.
+  if (!Number.isInteger(codex.maxDiffLines) || codex.maxDiffLines < 0) throw new Error(`codex.maxDiffLines in qc.config.json must be 0 (no limit) or a positive whole number, got ${JSON.stringify(codex.maxDiffLines)}`);
   if (typeof codex.requireApproval !== "boolean") throw new Error("codex.requireApproval in qc.config.json must be a boolean");
   if (typeof codex.requirePlan !== "boolean") throw new Error("codex.requirePlan in qc.config.json must be a boolean");
   if (typeof codex.preamble !== "string") throw new Error("codex.preamble in qc.config.json must be a string");

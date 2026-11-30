@@ -39,7 +39,7 @@ test("core and extras have separate parts and hook paths inside each installed t
   for (const kind of ["skills", "agents", "commands"]) {
     const names = roots.map((root) => readdirSync(`${root}${kind}`).sort());
     assert.deepEqual(names[0].filter((name) => names[1].includes(name)), [], kind);
-    const expected = { skills: ["codex", "grilling-requirements"], agents: ["codex.md", "sdd-branch-reviewer.md", "sdd-reviewer.md"], commands: ["fleet.md"] };
+    const expected = { skills: ["codex", "grilling-requirements", "lane-lead"], agents: ["codex.md", "sdd-branch-reviewer.md", "sdd-reviewer.md"], commands: ["fleet.md"] };
     assert.deepEqual(names[0], expected[kind], kind);
     const optional = {
       skills: ["applying-engineering-standards", "architecture", "enforcement", "navigating-source-code", "registering-work", "reviewing-before-merge", "security", "swarm", "writing-decision-final-specs", "writing-plain-english"],

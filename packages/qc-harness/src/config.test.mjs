@@ -190,7 +190,7 @@ test("codex defaults bound a short session and disable the skill plugin", () => 
     maxRuns: 2,
     requireApproval: false,
     requirePlan: false,
-    maxDiffLines: 400,
+    maxDiffLines: 0,
   });
 });
 

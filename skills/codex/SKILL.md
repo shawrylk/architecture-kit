@@ -22,7 +22,7 @@ Load `architecture:grilling-requirements` first. The plan and the brief start fr
 Copy `brief-template.md`. Keep these limits:
 
 - At most 40 non-blank lines (`codex.briefMaxLines`) and six task steps (`codex.briefMaxSteps`), including nested steps. Up to `codex.maxRuns` sessions (default 2). Fixed headings and Run shape steps do not count.
-- Put literal paths in backticks on `Paths:`, including tests. Name manifest dependencies in `## Design`. Implement/tests enforce these paths, dependencies, and `codex.maxDiffLines` (default 400).
+- Put literal paths in backticks on `Paths:`, including tests. Name manifest dependencies in `## Design`. Implement/tests enforce these paths and dependencies. No line limit applies by default.
 - Name checks in backticks on `Verify:` and `Live:`, or use `none`.
 - A review brief needs `Reviewed: <sha>` from the branch ledger and `Proof: <code report>`.
 - Request a Claude co-author trailer only when `commitMessage.attribution` is on. Never tell Codex to skip a hook.
