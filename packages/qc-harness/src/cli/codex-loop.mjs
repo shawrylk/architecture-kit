@@ -38,7 +38,7 @@ function fixBrief(source, dir, name, proof) {
   text = setField(text.replace(/^Proof: .*\r?\n/gm, ""), "Proof", proof);
   const start = text.indexOf("## Task"), next = text.indexOf("\n## ", start + 1);
   if (start < 0) throw new Error("brief needs ## Task");
-  return text.slice(0, start) + "## Task\n\n1. Fix each finding in the review report named on the Proof line. Keep every product decision above.\n- Write each regression test first.\n- A finding that needs a product decision the brief does not give: write it under Questions in the report and fix the rest.\n2. Keep this run under 400 changed lines.\n\n" + (next < 0 ? "" : text.slice(next + 1));
+  return text.slice(0, start) + "## Task\n\n1. Fix each finding in the review report named on the Proof line. Keep every product decision above.\n- Write each regression test first.\n- A finding that needs a product decision the brief does not give: write it under Questions in the report and fix the rest.\n2. No changed-line limit applies. Finish every finding. Keep each commit to one purpose.\n\n" + (next < 0 ? "" : text.slice(next + 1));
 }
 async function reviewBrief(source, { dir, name, proof, base, worktree, git }) {
   const head = (await git(worktree, "rev-parse", "HEAD")).stdout.trim();

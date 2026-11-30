@@ -47,6 +47,8 @@ for (const mode of ["approve", "fix", "exhaust", "limit", "from-review", "review
     if (mode === "from-review") {
       assert.match(status, /^loop-fix-0 exit 0/);
       assert.match(readFileSync(path.join(dir, "loop-fix-0.md"), "utf8"), /prior.md/);
+      assert.match(readFileSync(path.join(dir, "loop-fix-0.md"), "utf8"), /No changed-line limit applies\. Finish every finding\./);
+      assert.doesNotMatch(readFileSync(path.join(dir, "loop-fix-0.md"), "utf8"), /under \d+ changed lines/);
     }
   });
 }

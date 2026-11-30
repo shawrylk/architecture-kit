@@ -28,7 +28,7 @@ export const CODEX_LINE =
   "load the `architecture:codex` skill before the first dispatch. " +
   "Use --role scout for read-only research, --role tests for tests, and --role review (or --review) for review. " +
   "When codex.requireApproval is true, an implement brief needs ## Design and Approved: <scout report>; the orchestrator enables it. " +
-  "Every implement/tests run checks Paths, Design dependency names, and codex.maxDiffLines (default 400); split larger issues. " +
+  "Every implement/tests run checks Paths, Design dependency names, and codex.maxDiffLines when a repository sets it (default 0, no line limit). " +
   "Forward --resume <session id> only when requested; each run logs its actual session id. " +
   "On exit 2 (a Codex limit), stop new starts and tell the owner. " +
   "Start each Agent description with `Codex <model> · ` for a codex type or `Claude <model> · ` for any other; " +

@@ -41,6 +41,13 @@ test('diff shape: 401 changed lines → one problem with "split the issue"', (t)
   }
 });
 
+test("diff shape: no line limit by default, and 0 turns the limit off", (t) => {
+  const f = fixture(t); f.write("a.mjs", "before\n"); const base = f.commit();
+  f.write("a.mjs", "after\n".repeat(5000));
+  assert.deepEqual(checkDiffShape({ worktree: f.worktree, base, paths: ["a.mjs"] }).problems, []);
+  assert.deepEqual(f.check(base, ["a.mjs"], { maxDiffLines: 0 }), []);
+});
+
 function baseMergeFixture(t) {
   const f = fixture(t);
   f.write("package.json", "{}\n"); f.write("owned/a.mjs", "before\n"); const initial = f.commit();

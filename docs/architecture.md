@@ -40,4 +40,4 @@ Design and a readable Approved report only when `codex.requireApproval` is true.
 The orchestrator enables that setting after accepting the scout's plan.
 Scouts write only external reports/progress and never modify the worktree.
 Tests and implement runs both enforce the diff shape, even with approval off.
-The default line limit is 400 added plus deleted lines; split larger issues.
+No line limit applies by default; set `codex.maxDiffLines` to add one.
