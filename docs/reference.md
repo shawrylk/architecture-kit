@@ -17,6 +17,7 @@ beside the check that enforces it — and every check ships a case that must fai
 
 Core hooks use the code shipped with core. Extras hooks use the installed npm package.
 Each hook keeps its own scope and opt-in settings. Kit skills apply in repositories with a `qc.config.json`.
+The core skill `grilling-requirements` applies in every repository. Its question checklist and pattern catalog are in `skills/grilling-requirements/reference.md`.
 The six global skills in extras apply in every repository when extras is enabled: `applying-engineering-standards`, `navigating-source-code`,
 `registering-work`, `reviewing-before-merge`, `writing-decision-final-specs`, and `writing-plain-english`.
 The extras plugin holds these global rules in `plugins/architecture-extras/CLAUDE.md`.
@@ -34,7 +35,7 @@ claude plugin install architecture@architecture-kit
 
 The core plugin has no plugin dependency. The marketplace still offers `ai-chat-assistant` as a separate install.
 
-Core includes agents `codex`, `sdd-reviewer` and `sdd-branch-reviewer`, skill `codex`, and command `fleet`.
+Core includes agents `codex`, `sdd-reviewer` and `sdd-branch-reviewer`, skills `codex` and `grilling-requirements`, and command `fleet`.
 Its hooks are `comment-watch` on UserPromptSubmit and PostToolUse, `merge-guard` on PreToolUse, PostToolUse and PostToolUseFailure,
 `context-watch` on UserPromptSubmit and PostToolUse, and `bash-command-guard` on PreToolUse. Core has no Stop hook.
 On a Codex usage limit (exit 2), stop new starts and tell the owner.

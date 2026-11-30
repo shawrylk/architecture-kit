@@ -12,7 +12,7 @@ Approved: `<scout report; required for implement only when codex.requireApproval
 
 ## Product decisions
 
-- <each ruling of the user that binds this task, or `none` with the reason>
+- <each decision of the requirement record with its path, or `Skip grill: <reason>`, or `none` with the reason>
 
 ## Design
 

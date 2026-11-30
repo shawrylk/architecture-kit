@@ -47,6 +47,10 @@ The task expects `architecture-extras:writing-plain-english` and records `expect
 A mention in text, a `Read` call, or a different skill earns no activation credit.
 Codex runs receive no activation credit because this grader requires the Claude `Skill` tool format.
 
+The `grill-loose-request` task gives a one-line request with no owner in the run.
+It expects `architecture:grilling-requirements`, one requirement record with at least three questions, a named pattern, and no source change.
+The `grill-trivial-skip` task gives a comment fix. It expects the fix and no requirement record.
+
 The controls prove the grader without a model call:
 
 ```bash

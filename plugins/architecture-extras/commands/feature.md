@@ -5,6 +5,7 @@ argument-hint: <domain-name> [--flat]
 
 Scaffold the feature `$1` and implement its first operation.
 
+0. For a non-trivial feature, load `architecture:grilling-requirements` first and start from its requirement record.
 1. Run `npx qc feature $ARGUMENTS`. The name is the full domain word, never a code or an
    abbreviation. Do not hand-build the folder — the generator is what makes a wrong anatomy
    impossible.
