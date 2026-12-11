@@ -1,8 +1,10 @@
 import { strict as assert } from "node:assert";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { runVendor, stampLine, VENDOR_USAGE } from "./vendor.mjs";
 
 const realTemplate = new URL("../../templates/vendor/size/size-ratchet.mjs", import.meta.url);
@@ -92,6 +94,13 @@ test("V5 a repo-owned entry is skipped and a missing file fails", (t) => {
   const lines = [];
   assert.equal(runVendor(["split", "--check"], { cwd, version: "1.0.0", templatesDir, say: quiet(lines) }), 1);
   assert.ok(lines.some((line) => line.includes("script/split.mjs")));
+  const written = [];
+  assert.equal(runVendor(["split"], { cwd, version: "1.0.0", templatesDir, say: quiet(written) }), 0);
+  assert.ok(written.some((line) => line.includes("split.config.json") && line.includes("missing")));
+  write(cwd, "split.config.json", "{}\n");
+  const again = [];
+  assert.equal(runVendor(["split"], { cwd, version: "1.0.0", templatesDir, say: quiet(again) }), 0);
+  assert.ok(!again.some((line) => line.includes("split.config.json")));
 });
 
 test("V6 vendor refuses to overwrite an unstamped file", (t) => {
@@ -116,4 +125,49 @@ test("V7 bad input exits 2", (t) => {
   assert.equal(runVendor(["bad"], { cwd, version: "1.0.0", templatesDir, say: quiet([]) }), 2);
   assert.equal(existsSync(path.join(cwd, "a.json")), false);
   assert.match(VENDOR_USAGE, /qc vendor <pack\.\.\.> \[--check\]/);
+});
+
+const QC = fileURLToPath(new URL("./qc.mjs", import.meta.url));
+
+test("V9 a templates folder with a space and a non-ASCII name works", (t) => {
+  const cwd = tmp(t);
+  const holder = tmp(t);
+  const templatesDir = path.join(holder, "kit dé", "vendor");
+  cpSync(fileURLToPath(new URL("../../templates/vendor", import.meta.url)), templatesDir, { recursive: true });
+  assert.equal(runVendor(["size"], { cwd, version: "1.0.0", templatesDir, say: quiet([]) }), 0);
+  assert.equal(runVendor(["size", "--check"], { cwd, version: "1.0.0", templatesDir, say: quiet([]) }), 0);
+});
+
+test("V9b the default templates folder works when the kit sits in a path with a space and a non-ASCII name", async (t) => {
+  const cwd = tmp(t);
+  const holder = tmp(t);
+  const kit = path.join(holder, "kit dé");
+  mkdirSync(path.join(kit, "src/cli"), { recursive: true });
+  cpSync(fileURLToPath(new URL("./vendor.mjs", import.meta.url)), path.join(kit, "src/cli/vendor.mjs"));
+  cpSync(fileURLToPath(new URL("../../package.json", import.meta.url)), path.join(kit, "package.json"));
+  cpSync(fileURLToPath(new URL("../../templates/vendor", import.meta.url)), path.join(kit, "templates/vendor"), { recursive: true });
+  const copy = await import(pathToFileURL(path.join(kit, "src/cli/vendor.mjs")).href);
+  assert.equal(copy.runVendor(["size"], { cwd, say: quiet([]) }), 0);
+  assert.ok(existsSync(path.join(cwd, "script/size-ratchet.mjs")));
+});
+
+test("V10 a directory at a target path fails check without a stack trace", (t) => {
+  const cwd = tmp(t);
+  mkdirSync(path.join(cwd, "script/size-ratchet.mjs"), { recursive: true });
+  const lines = [];
+  assert.equal(runVendor(["size", "--check"], { cwd, version: "1.0.0", say: quiet(lines) }), 1);
+  assert.ok(lines.includes("qc vendor: script/size-ratchet.mjs is not a file"));
+});
+
+test("V11 qc vendor --check runs with an invalid qc.config.json", (t) => {
+  const cwd = tmp(t);
+  const qc = (...args) => spawnSync(process.execPath, [QC, "vendor", ...args], { cwd, encoding: "utf8", timeout: 20000 });
+  const first = qc("size");
+  assert.equal(first.status, 0, first.stdout + first.stderr);
+  write(cwd, "qc.config.json", JSON.stringify({ checkpoint: 5 }));
+  const probe = spawnSync(process.execPath, [QC, "config"], { cwd, encoding: "utf8", timeout: 20000 });
+  assert.equal(probe.status, 1, "the config must be invalid for this test: " + probe.stdout + probe.stderr);
+  assert.match(probe.stderr, /invalid qc\.config\.json/);
+  const result = qc("--check", "size");
+  assert.equal(result.status, 0, result.stdout + result.stderr);
 });

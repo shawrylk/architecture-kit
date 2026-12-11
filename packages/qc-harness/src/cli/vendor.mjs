@@ -1,5 +1,6 @@
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 const STAMP_START = "// Vendored from architecture-harness ";
 const STAMP_VERSION = /^\/\/ Vendored from architecture-harness (\S+) \(/;
@@ -50,7 +51,7 @@ export function runVendor(args, options = {}) {
   const say = options.say ?? console.log;
   const cwd = options.cwd ?? process.cwd();
   const version = options.version ?? JSON.parse(readFileSync(defaultPackage, "utf8")).version;
-  const templatesDir = options.templatesDir ?? defaultTemplates.pathname;
+  const templatesDir = options.templatesDir ?? fileURLToPath(defaultTemplates);
   const check = args.includes("--check");
   const asked = args.filter((arg) => arg !== "--check");
   const flag = asked.find((arg) => arg.startsWith("-"));
@@ -75,12 +76,14 @@ export function runVendor(args, options = {}) {
   const present = (pack) => manifests.get(pack).some((entry) => !entry.repoOwned && stampOf(path.join(cwd, entry.to)) !== null);
   const wanted = known.filter((pack) => asked.includes(pack) || present(pack));
   const files = wanted.flatMap((pack) => manifests.get(pack)).filter((entry) => !entry.repoOwned);
-  return check ? checkFiles(files, { cwd, version, say }) : writeFiles(files, { cwd, version, say });
+  if (check) return checkFiles(files, { cwd, version, say });
+  const owned = wanted.flatMap((pack) => manifests.get(pack)).filter((entry) => entry.repoOwned);
+  return writeFiles(files, { cwd, version, say, owned });
 }
 
 const expectedBytes = (entry, version) => Buffer.concat([Buffer.from(`${stampLine(version, entry.templatePath)}\n`), readFileSync(entry.source)]);
 
-function writeFiles(files, { cwd, version, say }) {
+function writeFiles(files, { cwd, version, say, owned }) {
   const refused = files.filter((entry) => existsSync(path.join(cwd, entry.to)) && stampOf(path.join(cwd, entry.to)) === null);
   if (refused.length > 0) {
     for (const entry of refused) say(`qc vendor: ${entry.to} exists and has no stamp. Vendor refuses to overwrite it. Move it away first.`);
@@ -91,6 +94,7 @@ function writeFiles(files, { cwd, version, say }) {
     writeFileSync(path.join(cwd, entry.to), expectedBytes(entry, version));
     say(`qc vendor: wrote ${entry.to} (${version})`);
   }
+  for (const entry of owned) if (!existsSync(path.join(cwd, entry.to))) say(`qc vendor: ${entry.to} is missing. The repository owns it. Create it.`);
   return 0;
 }
 
@@ -100,6 +104,7 @@ function checkFiles(files, { cwd, version, say }) {
   for (const entry of files) {
     const file = path.join(cwd, entry.to);
     if (!existsSync(file)) { problems.push(`qc vendor: ${entry.to} is missing`); continue; }
+    if (!statSync(file).isFile()) { problems.push(`qc vendor: ${entry.to} is not a file`); continue; }
     const stamp = stampOf(file);
     if (stamp !== null) stamps.set(entry.to, stamp);
     if (!readFileSync(file).equals(expectedBytes(entry, version))) {
