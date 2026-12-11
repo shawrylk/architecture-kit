@@ -151,6 +151,20 @@ test("S8 expiry uses the date ref and is stable", (t) => {
   assert.deepEqual(run(root, { dateRef: head }), first);
 });
 
+test("S8b the date ref decides expiry and the later HEAD date does not", (t) => {
+  const root = seed(t, { "big.ts": 900 }, { "big.ts": 900 });
+  branch(root);
+  put(root, "size-exceptions.json", JSON.stringify([exception("big.ts", 950, "2026-12-15")]));
+  commit(root, "2026-12-02");
+  const head = git(root, "rev-parse", "HEAD");
+  put(root, "other.txt", "other\n");
+  commit(root, "2026-12-20");
+  assert.equal(run(root, { dateRef: head }).exitCode, 0);
+  const late = run(root);
+  assert.equal(late.exitCode, 1);
+  assert.deepEqual(late.failures, [{ rule: "expired", file: "big.ts", allowed: 900, actual: 900 }]);
+});
+
 test("S9 generated Dart files are ignored", (t) => {
   const root = seed(t, { "keep.ts": 1 }, {});
   branch(root);
@@ -258,7 +272,7 @@ test("R3 no merge base exits 2 and names fetch-depth", (t) => {
 test("R4 a malformed exception exits 2 with its index", (t) => {
   const root = seed(t, { "keep.ts": 1 }, {});
   branch(root);
-  for (const text of ['[{ "file": "a.ts" }]', JSON.stringify([exception("a.ts", 900, "tomorrow")]), "[", '{"file":"a.ts"}']) {
+  for (const text of ['[{ "file": "a.ts" }]', JSON.stringify([exception("a.ts", 900, "tomorrow")]), JSON.stringify([exception("a.ts", 900, "2026-13-45")]), JSON.stringify([exception("a.ts", 900, "2026-02-30")]), "[", '{"file":"a.ts"}']) {
     put(root, "size-exceptions.json", text);
     commit(root, "2026-12-05");
     const result = run(root);

@@ -72,6 +72,11 @@ export function loadBaseline(ref, cwd) {
   return text === null ? null : parseBaseline(text, ref === null ? "working tree" : ref);
 }
 
+function isDate(text) {
+  const time = Date.parse(text + "T00:00:00Z");
+  return DATE_PATTERN.test(text) && !Number.isNaN(time) && new Date(time).toISOString().slice(0, 10) === text;
+}
+
 function parseExceptions(text) {
   let data;
   try { data = JSON.parse(text); } catch (error) { throw new InputError(EXCEPTIONS + ": not valid JSON: " + error.message); }
@@ -81,7 +86,7 @@ function parseExceptions(text) {
     if (entry === null || typeof entry !== "object" || Array.isArray(entry)) throw bad("must be an object");
     for (const key of ["file", "reason", "until", "decidedBy"]) if (typeof entry[key] !== "string" || entry[key] === "") throw bad(key + " must be a non-empty string");
     if (!Number.isInteger(entry.maxLines) || entry.maxLines < 1) throw bad("maxLines must be a positive integer");
-    if (!DATE_PATTERN.test(entry.until) || new Date(entry.until + "T00:00:00Z").toISOString().slice(0, 10) !== entry.until) throw bad("until must be a date as YYYY-MM-DD");
+    if (!isDate(entry.until)) throw bad("until must be a date as YYYY-MM-DD");
     return { file: entry.file, maxLines: entry.maxLines, reason: entry.reason, until: entry.until, decidedBy: entry.decidedBy };
   });
 }
