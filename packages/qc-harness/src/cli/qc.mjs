@@ -188,6 +188,11 @@ async function main() {
     const { runGateSlot } = await import("./gate-slot.mjs");
     process.exit(await runGateSlot(rest));
   }
+  // The command reads no configuration, so a broken qc.config.json cannot stop the drift check.
+  if (command === "vendor") {
+    const { runVendor } = await import("./vendor.mjs");
+    process.exit(runVendor(rest));
+  }
   if (command === "fleet") {
     const { runFleet } = await import("./fleet.mjs");
     process.exit(await runFleet(rest));
@@ -319,10 +324,6 @@ async function main() {
     case "plan": {
       const { runPlan } = await import("./plan-commands.mjs");
       process.exit(runPlan(config, rest));
-    }
-    case "vendor": {
-      const { runVendor } = await import("./vendor.mjs");
-      process.exit(runVendor(rest));
     }
     case "plan-check": {
       const { runPlanCheck } = await import("./plan-check.mjs");
