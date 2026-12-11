@@ -70,6 +70,18 @@ test("V4 one version holds for all packs", (t) => {
   assert.ok(lines.some((line) => line.includes("script/size-ratchet.mjs") && line.includes("1.0.0") && line.includes("2.0.0")));
 });
 
+test("V8 check also compares a present pack that it does not name", (t) => {
+  const cwd = tmp(t);
+  const templatesDir = packs(t);
+  assert.equal(runVendor(["size"], { cwd, version: "1.0.0", templatesDir, say: quiet([]) }), 0);
+  assert.equal(runVendor(["split"], { cwd, version: "1.0.0", templatesDir, say: quiet([]) }), 0);
+  assert.equal(runVendor(["size", "--check"], { cwd, version: "1.0.0", templatesDir, say: quiet([]) }), 0);
+  appendFileSync(path.join(cwd, "script/split.mjs"), "x");
+  const lines = [];
+  assert.equal(runVendor(["size", "--check"], { cwd, version: "1.0.0", templatesDir, say: quiet(lines) }), 1);
+  assert.ok(lines.some((line) => line.includes("script/split.mjs")));
+});
+
 test("V5 a repo-owned entry is skipped and a missing file fails", (t) => {
   const cwd = tmp(t);
   const templatesDir = packs(t);

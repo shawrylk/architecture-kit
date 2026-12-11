@@ -67,13 +67,13 @@ export function runVendor(args, options = {}) {
   }
   const manifests = new Map();
   try {
-    for (const pack of check ? asked : known) manifests.set(pack, loadManifest(templatesDir, pack));
+    for (const pack of known) manifests.set(pack, loadManifest(templatesDir, pack));
   } catch (error) {
     say(error.message);
     return 2;
   }
   const present = (pack) => manifests.get(pack).some((entry) => !entry.repoOwned && stampOf(path.join(cwd, entry.to)) !== null);
-  const wanted = check ? asked : known.filter((pack) => asked.includes(pack) || present(pack));
+  const wanted = known.filter((pack) => asked.includes(pack) || present(pack));
   const files = wanted.flatMap((pack) => manifests.get(pack)).filter((entry) => !entry.repoOwned);
   return check ? checkFiles(files, { cwd, version, say }) : writeFiles(files, { cwd, version, say });
 }

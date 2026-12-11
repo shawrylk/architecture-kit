@@ -104,7 +104,7 @@ Each written file starts with a stamp line, then a line feed, then the template 
 
 The command refuses to overwrite a file at a target path that has no stamp. It exits 1 and names the path.
 
-With `--check`, the command compares each file of the named packs with the template of this kit version. It exits 1 when a file differs or is missing.
+With `--check`, the command compares each file of the named packs and of each pack that the repository already has with the template of this kit version. It exits 1 when a file differs or is missing.
 It also exits 1 when two stamps carry different versions, and prints `qc vendor: version mismatch` with each path and its version.
 
 One kit version holds for all packs. `qc vendor <pack>` also vendors again each pack that the repository already has, at the same version.
