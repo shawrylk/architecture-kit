@@ -89,7 +89,7 @@ The CLI installs them through npm; the first run needs access to GitHub. The pin
 ### Vendor a check into a repository
 
 Vendoring copies a check from the kit into a repository that does not install the kit.
-An agent in that repository cannot weaken the check, because `--check` proves the copy is byte-equal to the kit.
+An edit to a vendored file fails `kit:drift`, because `--check` proves the copy is byte-equal to the kit. A change to the `kit:drift` script itself shows in the diff.
 
 ```bash
 qc vendor <pack...> [--check]
@@ -110,6 +110,8 @@ It also exits 1 when two stamps carry different versions, and prints `qc vendor:
 One kit version holds for all packs. `qc vendor <pack>` also vendors again each pack that the repository already has, at the same version.
 
 A manifest entry that sets `"repoOwned": true` is not written and not checked. The repository owns that file, for example `split.config.json`. An entry whose target ends in `.json` must set it, because a `//` stamp makes JSON invalid.
+
+On Windows checkouts with `core.autocrlf`, vendored files need `script/*.mjs -text` in `.gitattributes`. Without it, Git changes the line endings and `--check` reports drift.
 
 Exit codes: 0 pass, 1 drift or refusal, 2 bad input (no pack, unknown pack, manifest error).
 
