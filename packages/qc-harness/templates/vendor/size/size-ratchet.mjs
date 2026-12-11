@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, lstatSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, lstatSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 
 const BASELINE = "size-baseline.json";
 const EXCEPTIONS = "size-exceptions.json";
@@ -125,7 +125,7 @@ function countFiles(cwd, settings) {
 }
 
 function expectedFiles(context) {
-  const { base, counts, exceptions, date, renames, settings } = context;
+  const { base, headCounts: counts, exceptions, date, renames, headSettings: settings } = context;
   const files = {};
   for (const [file, count] of counts) {
     if (count <= settings.limit) continue;
@@ -153,9 +153,13 @@ function readContext(options) {
   const base = loadBaseline(mergeBase, cwd);
   const head = loadBaseline(null, cwd);
   const settings = base ?? head ?? DEFAULTS;
+  const headSettings = head ?? settings;
   const exceptions = loadExceptions(cwd, null);
   const renames = base === null ? new Map() : readRenames(cwd, mergeBase);
-  return { cwd, mergeBase, date, base, head, settings, exceptions, renames, counts: countFiles(cwd, settings) };
+  const counts = countFiles(cwd, settings);
+  const sameSettings = SETTINGS.every((name) => JSON.stringify(settings[name]) === JSON.stringify(headSettings[name]));
+  const headCounts = sameSettings ? counts : countFiles(cwd, headSettings);
+  return { cwd, mergeBase, date, base, head, settings, headSettings, exceptions, renames, counts, headCounts };
 }
 
 function changedSettings(context) {
@@ -171,12 +175,17 @@ function changedExceptions(context) {
   return context.exceptions.filter((entry) => !known.has(JSON.stringify(entry)));
 }
 
+function mergeBaseCount(context, file) {
+  const text = readCommitted(context.cwd, context.mergeBase, file);
+  return text === null ? undefined : countLines(text);
+}
+
 function evaluate(context) {
-  const { base, head, counts, exceptions, date, renames, settings } = context;
+  const { base, head, counts, headCounts, exceptions, date, renames, settings } = context;
   const expected = expectedFiles(context);
   const entries = head?.files ?? {};
   const failures = [];
-  const names = [...new Set([...counts.keys(), ...Object.keys(entries)])].sort();
+  const names = [...new Set([...counts.keys(), ...headCounts.keys(), ...Object.keys(entries)])].sort();
   for (const file of names) {
     const actual = counts.get(file);
     let grew = false;
@@ -190,8 +199,9 @@ function evaluate(context) {
     const wanted = expected[file] ?? null;
     if (found !== wanted && !grew) failures.push({ rule: "stale", file, found, expected: wanted });
     if (found !== null && base !== null) {
-      const before = base.files[renames.get(file) ?? file];
-      if (before === undefined || found > before) failures.push({ rule: "self-raise", file, allowed: before ?? null, actual: found });
+      const origin = renames.get(file) ?? file;
+      const before = base.files[origin];
+      if ((before === undefined || found > before) && !(found <= (mergeBaseCount(context, origin) ?? -1))) failures.push({ rule: "self-raise", file, allowed: before ?? null, actual: found });
     }
   }
   return { failures, settings };
@@ -227,7 +237,7 @@ function writeSummary(path, context, settingChanges, exceptionChanges) {
     ...entries.map((entry) => "| " + [entry.file, entry.maxLines, entry.until, entry.decidedBy, entry.reason].map(cell).join(" | ") + " |"), "",
   ];
   const active = context.exceptions.filter((entry) => entry.until >= context.date);
-  const settings = settingChanges.length === 0 ? ["None.", ""] : [...settingChanges.map((item) => "- " + item.name + ": " + cell(item.before) + " -> " + cell(item.after) + " (the merge-base value applies)"), ""];
+  const settings = settingChanges.length === 0 ? ["None.", ""] : [...settingChanges.map((item) => "- " + item.name + ": " + cell(item.before) + " -> " + cell(item.after) + " (rules 1 and 2 use the merge-base value)"), ""];
   appendFileSync(path, ["## Size ratchet", "", "### Active exceptions", "", ...table(active), "### Changed exceptions", "", ...table(exceptionChanges), "### Changed settings", "", ...settings].join("\n") + "\n");
 }
 
@@ -246,7 +256,7 @@ export function check(options) {
   return guard(say, () => {
     const context = readContext(options);
     const settingChanges = changedSettings(context);
-    for (const item of settingChanges) say("size-ratchet: setting " + item.name + " changed on this branch: " + item.before + " -> " + item.after + " (the merge-base value applies)");
+    for (const item of settingChanges) say("size-ratchet: setting " + item.name + " changed on this branch: " + item.before + " -> " + item.after + " (rules 1 and 2 use the merge-base value)");
     const { failures } = evaluate(context);
     for (const failure of failures) say(describeFailure(failure));
     if (failures.length > 0) sayOptions(say, failures, context.date);
@@ -280,7 +290,15 @@ function parseArguments(argv) {
   return ["check", "baseline"].includes(mode) && flags.base ? { mode, base: flags.base, dateRef: flags["date-ref"] } : null;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+const isMain = () => {
+  try {
+    return Boolean(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+};
+
+if (isMain()) {
   const parsed = parseArguments(process.argv.slice(2));
   if (parsed === null) {
     defaultSay("size-ratchet: " + USAGE);

@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { execFileSync, spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -294,4 +294,91 @@ test("allowedCount picks the exception, then the baseline entry after a rename, 
   assert.deepEqual(allowedCount("old.ts", base, exceptions, "2026-12-05", renames), { allowed: 950, source: "exception" });
   assert.deepEqual(allowedCount("new.ts", base, exceptions, "2026-12-05", renames), { allowed: 900, source: "baseline" });
   assert.deepEqual(allowedCount("c.ts", base, exceptions, "2026-12-05", renames), { allowed: 800, source: "limit" });
+});
+
+const merge = (root) => {
+  git(root, "checkout", "-q", "main");
+  git(root, "merge", "-q", "--ff-only", "feature");
+};
+const unrelatedBranchPasses = (root) => {
+  branch(root, "other");
+  put(root, "b.ts", lines(10));
+  commit(root, "2026-12-08");
+  const result = run(root);
+  assert.deepEqual(result.failures, []);
+  assert.equal(result.exitCode, 0);
+};
+
+test("T1 a branch that lowers the limit and runs baseline passes, and so does a later branch", (t) => {
+  const root = seed(t, { "a.ts": 600 }, {});
+  branch(root);
+  put(root, "size-baseline.json", baselineText({}, { limit: 500 }));
+  commit(root, "2026-12-05");
+  assert.deepEqual(baseline({ base: "main", cwd: root, say: () => {} }), { exitCode: 0, files: { "a.ts": 600 } });
+  commit(root, "2026-12-06");
+  assert.deepEqual(run(root).failures, []);
+  merge(root);
+  unrelatedBranchPasses(root);
+});
+
+test("T2 a branch that lowers the limit without baseline fails stale", (t) => {
+  const root = seed(t, { "a.ts": 600 }, {});
+  branch(root);
+  put(root, "size-baseline.json", baselineText({}, { limit: 500 }));
+  commit(root, "2026-12-05");
+  assert.deepEqual(run(root).failures, [{ rule: "stale", file: "a.ts", found: null, expected: 600 }]);
+});
+
+test("T3 an entry above the merge-base count still fails self-raise", (t) => {
+  const root = seed(t, { "a.ts": 600 }, {});
+  branch(root);
+  put(root, "size-baseline.json", baselineText({}, { limit: 500 }));
+  put(root, "a.ts", lines(700));
+  commit(root, "2026-12-05");
+  baseline({ base: "main", cwd: root, say: () => {} });
+  commit(root, "2026-12-06");
+  const result = run(root);
+  assert.equal(result.exitCode, 1);
+  assert.deepEqual(result.failures, [{ rule: "self-raise", file: "a.ts", allowed: null, actual: 700 }]);
+});
+
+test("T4 a branch that raises the limit and runs baseline passes, and so does a later branch", (t) => {
+  const root = seed(t, { "a.ts": 900 }, { "a.ts": 900 });
+  branch(root);
+  put(root, "size-baseline.json", baselineText({ "a.ts": 900 }, { limit: 1000 }));
+  commit(root, "2026-12-05");
+  assert.deepEqual(baseline({ base: "main", cwd: root, say: () => {} }), { exitCode: 0, files: {} });
+  commit(root, "2026-12-06");
+  assert.deepEqual(run(root).failures, []);
+  merge(root);
+  unrelatedBranchPasses(root);
+});
+
+const cli = (root, args, bin = templatePath) => spawnSync(process.execPath, [bin, ...args], { cwd: root, encoding: "utf8" });
+
+test("C1 the CLI runs through a symlinked directory", (t) => {
+  const root = seed(t, { "keep.ts": 1 }, {});
+  branch(root);
+  put(root, "a.ts", lines(801));
+  commit(root, "2026-12-05");
+  const link = path.join(root, "..", path.basename(root) + "-link");
+  symlinkSync(path.dirname(templatePath), link, "dir");
+  t.after(() => rmSync(link, { force: true }));
+  const result = cli(root, ["check", "--base", "main"], path.join(link, "size-ratchet.mjs"));
+  assert.equal(result.status, 1);
+  assert.match(result.stdout, /FAIL growth a\.ts: allowed 800, actual 801/);
+});
+
+test("C2 the CLI with no mode exits 2 and prints the usage", (t) => {
+  const root = seed(t, { "keep.ts": 1 }, {});
+  const result = cli(root, []);
+  assert.equal(result.status, 2);
+  assert.match(result.stdout, /usage: node size-ratchet\.mjs/);
+});
+
+test("C3 the last --base wins", (t) => {
+  const root = seed(t, { "keep.ts": 1 }, {});
+  const result = cli(root, ["check", "--base", "no-such-ref", "--base", "main"]);
+  assert.equal(result.status, 0);
+  assert.match(result.stdout, /ok, 1 files counted/);
 });
