@@ -1,0 +1,8 @@
+{
+  "files": [
+    {
+      "from": "size-ratchet.mjs",
+      "to": "script/size-ratchet.mjs"
+    }
+  ]
+}

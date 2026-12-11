@@ -70,6 +70,7 @@ const USAGE = `qc — architecture gates
   qc stack up|down|status [names...] [--timeout <milliseconds>]
                            run repository plugins from ~/.qc/stacks.json
   qc plan-check <plan.md>  each task names files, a test step and a commit step, within the tool-call budget
+  qc vendor <pack...> [--check]  copy a check into this repository with a stamp; --check compares bytes with this kit version
   qc plan new <issue> <topic> | check <file> | status <file> | approve <file> --by <name> | done <file> <N>
   qc plan revalidate <file> <ref> --fits <N> | --adds "<title>" --files <a,b> | --new-plan | --out "<reason>"
                            write, check, resume, revalidate, approve and tick a plan in docs/plans/
@@ -318,6 +319,10 @@ async function main() {
     case "plan": {
       const { runPlan } = await import("./plan-commands.mjs");
       process.exit(runPlan(config, rest));
+    }
+    case "vendor": {
+      const { runVendor } = await import("./vendor.mjs");
+      process.exit(runVendor(rest));
     }
     case "plan-check": {
       const { runPlanCheck } = await import("./plan-check.mjs");
