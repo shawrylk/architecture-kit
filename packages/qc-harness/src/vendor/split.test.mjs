@@ -432,3 +432,29 @@ test("P3g the census and plan scripts write .split files and print one table for
   assert.equal(missing.status, 2);
   assert.match(missing.stderr, /split:census/);
 });
+
+test("P3h census and plan use the instance name of the file, not a fixed name", (t) => {
+  const root = fixtureRepo(t);
+  const rename = (relative, edits) => {
+    const target = path.join(root, relative);
+    let text = readFileSync(target, "utf8");
+    for (const [from, to] of edits) text = text.replaceAll(from, to);
+    writeFileSync(target, text);
+  };
+  rename("server/storage.ts", [["storage.getDrawingStroke(", "vault.getDrawingStroke("], ["export const storage =", "export const vault ="]]);
+  for (const route of ["strokes", "comments"]) {
+    rename(`server/routes/${route}.ts`, [["{ storage }", "{ vault }"], ["storage.", "vault."]]);
+  }
+  const raw = JSON.parse(readFileSync(path.join(root, "split.config.json"), "utf8"));
+  raw.stop = ["AppStorage", "IAppStorage", "vault"];
+  writeFileSync(path.join(root, "split.config.json"), JSON.stringify(raw, null, 2));
+
+  const config = loadConfig(root);
+  const counted = census(root, config);
+  const stroke = counted.methods.find((method) => method.name === "getDrawingStroke");
+  assert.deepEqual(stroke.routeCalls, [{ file: "server/routes/strokes.ts", count: 1 }]);
+  const result = plan(root, config, counted);
+  assert.deepEqual(groupOf(result, "R", "strokes-a").methods, ["listDrawingStrokes", "getDrawingStroke", "createDrawingStroke"]);
+  assert.deepEqual(groupOf(result, "R", "comments").methods, ["listDrawingComments", "createDrawingComment", "deleteDrawingComment"]);
+  assert.deepEqual(result.options.R.refused[0], { method: "refreshCachedStroke", reason: "closure reaches vault" });
+});
