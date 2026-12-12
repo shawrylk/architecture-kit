@@ -124,6 +124,18 @@ function countFiles(cwd, settings) {
   return counts;
 }
 
+function untrackedOverLimit(cwd, settings) {
+  const notes = [];
+  for (const file of git(cwd, ["ls-files", "--others", "--exclude-standard", "-z"]).split("\0")) {
+    if (file === "" || !settings.include.some((glob) => matchGlob(glob, file)) || settings.exclude.some((glob) => matchGlob(glob, file))) continue;
+    const full = path.join(cwd, file);
+    if (!existsSync(full) || !lstatSync(full).isFile()) continue;
+    const count = countLines(readFileSync(full, "utf8"));
+    if (count > settings.limit) notes.push("size-ratchet: note: " + file + " has " + count + " lines and is not tracked by git, so it is not counted. Run git add first.");
+  }
+  return notes.sort();
+}
+
 function expectedFiles(context) {
   const { base, headCounts: counts, exceptions, date, renames, headSettings: settings } = context;
   const files = {};
@@ -221,7 +233,7 @@ function addDays(date, days) {
 
 function sayOptions(say, failures, date) {
   say("size-ratchet: options:");
-  say("size-ratchet: 1. Split the file. For server/storage.ts, run pnpm split:plan. For another file, version one has no tool.");
+  say("size-ratchet: 1. Split the file. If split.config.json names it, run node script/split/census.mjs, then node script/split/plan.mjs.");
   say("size-ratchet: 2. Remove the growth from the branch.");
   say("size-ratchet: 3. Add an exception to " + EXCEPTIONS + ". Fill in reason and decidedBy:");
   for (const failure of failures.filter((item) => item.rule === "growth")) {
@@ -255,6 +267,7 @@ export function check(options) {
   const summary = "summary" in options ? options.summary : process.env.GITHUB_STEP_SUMMARY;
   return guard(say, () => {
     const context = readContext(options);
+    for (const note of untrackedOverLimit(context.cwd, context.headSettings)) say(note);
     const settingChanges = changedSettings(context);
     for (const item of settingChanges) say("size-ratchet: setting " + item.name + " changed on this branch: " + item.before + " -> " + item.after + " (rules 1 and 2 use the merge-base value)");
     const { failures } = evaluate(context);
@@ -270,6 +283,7 @@ export function baseline(options) {
   const say = options.say ?? defaultSay;
   return guard(say, () => {
     const context = readContext(options);
+    for (const note of untrackedOverLimit(context.cwd, context.headSettings)) say(note);
     const files = Object.fromEntries(Object.entries(expectedFiles(context)).sort(([a], [b]) => (a < b ? -1 : 1)));
     const kept = context.head ?? context.settings;
     const text = JSON.stringify({ limit: kept.limit, include: kept.include, exclude: kept.exclude, files }, null, 2) + "\n";

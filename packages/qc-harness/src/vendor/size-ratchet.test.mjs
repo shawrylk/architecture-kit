@@ -382,3 +382,29 @@ test("C3 the last --base wins", (t) => {
   assert.equal(result.status, 0);
   assert.match(result.stdout, /ok, 1 files counted/);
 });
+
+test("S18 the options name no repository file", (t) => {
+  const root = seed(t, { "keep.ts": 1 }, {});
+  branch(root);
+  put(root, "a.ts", lines(801));
+  commit(root, "2026-12-11");
+  const { out } = run(root);
+  const option = out.find((line) => /1\. Split the file/.test(line));
+  assert.ok(option.includes("split.config.json"), option);
+  assert.ok(!out.some((line) => line.includes("server/storage.ts")), out.join("\n"));
+});
+
+test("S19 baseline and check name each untracked file over the limit that they do not count", (t) => {
+  const root = seed(t, { "keep.ts": 1 }, {});
+  branch(root);
+  put(root, "big.ts", lines(900));
+  put(root, "small.ts", lines(5));
+  put(root, "types.d.ts", lines(900));
+  put(root, "notes.txt", lines(900));
+  const said = [];
+  assert.deepEqual(baseline({ base: "main", cwd: root, say: (line) => said.push(line) }), { exitCode: 0, files: {} });
+  const note = "size-ratchet: note: big.ts has 900 lines and is not tracked by git, so it is not counted. Run git add first.";
+  assert.deepEqual(said.filter((line) => line.includes("not tracked")), [note]);
+  const { out } = run(root);
+  assert.deepEqual(out.filter((line) => line.includes("not tracked")), [note]);
+});
