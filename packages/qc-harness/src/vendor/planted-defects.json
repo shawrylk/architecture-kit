@@ -86,5 +86,22 @@
     "old": "\ndefineStorageMethods(AppStorage, drawingStrokesAMethods);\n",
     "new": "\n",
     "expect": "C3"
+  },
+  {
+    "id": "D13",
+    "file": "server/storage.ts",
+    "delete": true,
+    "expect": "C0"
+  },
+  {
+    "id": "D14",
+    "file": "server/storage.ts",
+    "old": "import { drawingStrokesAMethods } from \"./storage/drawing-strokes-a\";",
+    "new": "import { drawingStrokesAMethods } from \"./storage/drawing-strokes-a\";\nimport { earlierMethods } from \"./storage/earlier\";",
+    "expect": "C1",
+    "add": {
+      "file": "server/storage/earlier.ts",
+      "text": "export const earlierMethods = {\n  async getDrawingStroke() {\n    return undefined;\n  },\n};\n"
+    }
   }
 ]

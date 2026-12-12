@@ -882,11 +882,14 @@ test("P8 the base tree reaches node_modules through a link to the root", async (
 
 const PLANTED_DEFECTS = JSON.parse(readFileSync(PLANTED_DEFECTS_FILE, "utf8"));
 
-test("D0 the planted defects are D1 to D12 and each names a check", () => {
-  assert.deepEqual(PLANTED_DEFECTS.map((entry) => entry.id), ["D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8", "D9", "D10", "D11", "D12"]);
+test("D0 the planted defects are D1 to D14 and each names a check", () => {
+  assert.deepEqual(
+    PLANTED_DEFECTS.map((entry) => entry.id),
+    ["D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8", "D9", "D10", "D11", "D12", "D13", "D14"],
+  );
   for (const entry of PLANTED_DEFECTS) {
     assert.match(entry.expect, /^C[0-5]$/, entry.id);
-    assert.notEqual(entry.old, entry.new, entry.id);
+    if (!entry.delete) assert.notEqual(entry.old, entry.new, entry.id);
   }
 });
 
@@ -894,10 +897,15 @@ for (const entry of PLANTED_DEFECTS) {
   test(entry.id + " a planted defect in " + entry.file + " fails " + entry.expect, (t) => {
     const root = correctStep(t);
     const target = path.join(root, entry.file);
-    const text = readFileSync(target, "utf8");
-    // A stale defect must not pass in silence: its old text occurs exactly once after a correct step.
-    assert.equal(text.split(entry.old).length - 1, 1, entry.id + ": old text must occur exactly once in " + entry.file);
-    writeFileSync(target, text.replace(entry.old, () => entry.new));
+    if (entry.delete) {
+      assert.ok(existsSync(target), entry.id + ": file must exist before delete: " + entry.file);
+      rmSync(target);
+    } else {
+      const text = readFileSync(target, "utf8");
+      // A stale defect must not pass in silence: its old text occurs exactly once after a correct step.
+      assert.equal(text.split(entry.old).length - 1, 1, entry.id + ": old text must occur exactly once in " + entry.file);
+      writeFileSync(target, text.replace(entry.old, () => entry.new));
+    }
     if (entry.add) writeRepoFile(root, entry.add.file, entry.add.text);
     git(root, "add", "-A");
     git(root, "commit", "-q", "-m", "plant " + entry.id);
@@ -1080,6 +1088,273 @@ test("P13 unused default and namespace imports are removed from the source file 
   const target = readFileSync(path.join(root, "server/storage/drawing-comments.ts"), "utf8");
   assert.match(target, /^import cleanBody from "\.\.\/default-helper";$/m);
   assert.match(target, /^import \* as nsHelper from "\.\.\/ns-helper";$/m);
+  const verified = runVerify(root);
+  assert.deepEqual(verified.failures, []);
+  assert.equal(verified.status, 0);
+  typecheck(root);
+});
+
+test("V20 deleting the source file fails C0 with a witness instead of throwing in ts-morph", (t) => {
+  const root = correctStep(t);
+  rmSync(path.join(root, "server/storage.ts"));
+  git(root, "add", "-A");
+  git(root, "commit", "-q", "-m", "delete source file");
+  const result = runVerify(root);
+  assert.equal(result.status, 1, result.failures.join("\n"));
+  assert.ok(
+    result.failures.some((line) => line.startsWith("C0 scope: server/storage.ts (D):")),
+    result.failures.join("\n"),
+  );
+  assert.equal(worktrees(root).length, 1);
+});
+
+test("V21 an unexpected error such as a missing tsconfig.json exits 2 with the split:verify prefix", async (t) => {
+  const root = correctStep(t);
+  rmSync(path.join(root, "tsconfig.json"));
+  git(root, "add", "-A");
+  git(root, "commit", "-q", "-m", "remove tsconfig");
+  const result = runVerify(root);
+  assert.equal(result.status, 2, result.failures.join("\n"));
+  assert.ok(result.failures.length > 0);
+  for (const line of result.failures) {
+    assert.ok(line.startsWith("split:verify: "), line);
+  }
+  assert.equal(worktrees(root).length, 1);
+
+  const { verify } = await import("../../templates/vendor/split/verify.mjs");
+  const previous = process.env.SPLIT_FULL_TESTS;
+  process.env.SPLIT_FULL_TESTS = "1";
+  t.after(() => {
+    if (previous === undefined) delete process.env.SPLIT_FULL_TESTS;
+    else process.env.SPLIT_FULL_TESTS = previous;
+  });
+  const direct = verify(root, loadConfig(root), { base: "main", say: () => {} });
+  assert.equal(direct.exitCode, 2);
+  assert.ok(direct.failures.length > 0);
+  for (const line of direct.failures) {
+    assert.ok(line.startsWith("split:verify: "), line);
+  }
+});
+
+test("V22 C1 fails when a moved method is also a key in another methods object in targetDir or file", (t) => {
+  // Case 1: an earlier step's methods object in targetDir holds a key moved by step 2.
+  const root = correctStep(t);
+  const earlierPath = path.join(root, "server/storage/drawing-strokes-a.ts");
+  const earlierText = readFileSync(earlierPath, "utf8");
+  const marker = "\n};\n";
+  assert.ok(earlierText.includes(marker));
+  writeFileSync(
+    earlierPath,
+    earlierText.replace(marker, "\n  async deleteDrawingComment(id: number): Promise<number> {\n    return id;\n  },\n};\n"),
+  );
+  execFileSync(process.execPath, ["script/size-ratchet.mjs", "baseline", "--base", "main"], { cwd: root, stdio: "pipe" });
+  git(root, "add", "-A");
+  git(root, "commit", "-q", "-m", "earlier object holds duplicate key");
+  git(root, "update-ref", "refs/heads/main", "HEAD");
+
+  writePlan(root);
+  const run = runStep(root, ["T", "drawing-comments", "--issue", "2", "--base", "main"]);
+  assert.equal(run.status, 0, run.stderr);
+  const result = runVerify(root);
+  assert.equal(result.status, 1, result.failures.join("\n"));
+  assert.ok(
+    result.failures.some(
+      (line) => line.startsWith("C1 member:") && line.includes("deleteDrawingComment") && line.includes("drawingStrokesAMethods"),
+    ),
+    result.failures.join("\n"),
+  );
+
+  // Case 2: a methods object in config.file holds a key moved by the step.
+  const root2 = correctStep(t);
+  const storagePath = path.join(root2, "server/storage.ts");
+  appendFileSync(
+    storagePath,
+    "\nconst localMethods = {\n  async getDrawingStroke() {\n    return undefined;\n  },\n};\ndefineStorageMethods(AppStorage, localMethods);\n",
+  );
+  git(root2, "commit", "-q", "-am", "add local methods object with duplicate key");
+  const result2 = runVerify(root2);
+  assert.equal(result2.status, 1, result2.failures.join("\n"));
+  assert.ok(
+    result2.failures.some(
+      (line) => line.startsWith("C1 member:") && line.includes("getDrawingStroke") && line.includes("localMethods"),
+    ),
+    result2.failures.join("\n"),
+  );
+});
+
+test("V23 a non-json file added under stepsDir fails C0 as not a step spec", (t) => {
+  // Case 1: added alongside a real step spec.
+  const withStep = correctStep(t);
+  writeRepoFile(withStep, "split-steps/README.md", "# Split steps\n");
+  git(withStep, "add", "-A");
+  git(withStep, "commit", "-q", "-m", "add README in stepsDir");
+  const res1 = runVerify(withStep);
+  assert.equal(res1.status, 1, res1.failures.join("\n"));
+  assert.ok(
+    res1.failures.some((line) => line.startsWith("C0 scope: split-steps/README.md (A):") && line.includes("not a step spec")),
+    res1.failures.join("\n"),
+  );
+  assert.ok(!res1.failures.some((line) => line.includes("these specs are new")), res1.failures.join("\n"));
+
+  // Case 2: added alone with no json step spec.
+  const alone = fixtureRepo(t);
+  writeRepoFile(alone, "split-steps/README.md", "# Split steps\n");
+  git(alone, "add", "-A");
+  git(alone, "commit", "-q", "-m", "add README only in stepsDir");
+  const res2 = runVerify(alone, { full: false });
+  assert.equal(res2.status, 1, res2.failures.join("\n"));
+  assert.ok(
+    res2.failures.some((line) => line.startsWith("C0 scope: split-steps/README.md (A):") && line.includes("not a step spec")),
+    res2.failures.join("\n"),
+  );
+});
+
+test("V24 base-worktree cleanup keeps the first error when unlinking node_modules fails", async (t) => {
+  const { verify, withBaseTree } = await import("../../templates/vendor/split/verify.mjs");
+  const root = correctStep(t);
+  const mergeBase = git(root, "merge-base", "main", "HEAD");
+  const cleanupPaths = [];
+  t.after(() => {
+    for (const linkPath of cleanupPaths) {
+      if (lstatSync(linkPath, { throwIfNoEntry: false })?.isSymbolicLink()) rmSync(linkPath, { force: true });
+      const dir = path.dirname(linkPath);
+      rmSync(dir, { recursive: true, force: true });
+    }
+    try {
+      git(root, "worktree", "prune");
+    } catch {
+      // Ignore prune failure if root is already cleaned.
+    }
+  });
+
+  // Case 1: primary error in flight stays thrown, cleanup error is attached.
+  const firstError = new Error("primary check crash");
+  const cleanupError = new Error("EPERM: unlink junction failed");
+  let caught;
+  try {
+    withBaseTree(
+      root,
+      mergeBase,
+      () => {
+        throw firstError;
+      },
+      {
+        unlink: (linkPath) => {
+          cleanupPaths.push(linkPath);
+          throw cleanupError;
+        },
+      },
+    );
+  } catch (error) {
+    caught = error;
+  }
+  assert.equal(caught, firstError);
+  assert.equal(caught.cleanupError, cleanupError);
+
+  // Case 2: through verify(), both errors are reported with the split:verify prefix and exit 2.
+  const previous = process.env.SPLIT_FULL_TESTS;
+  process.env.SPLIT_FULL_TESTS = "1";
+  t.after(() => {
+    if (previous === undefined) delete process.env.SPLIT_FULL_TESTS;
+    else process.env.SPLIT_FULL_TESTS = previous;
+  });
+  const result = verify(root, loadConfig(root), {
+    base: "main",
+    say: () => {},
+    onBaseTree: () => {
+      throw new Error("boom during verify");
+    },
+    unlink: (linkPath) => {
+      cleanupPaths.push(linkPath);
+      throw new Error("unlink blew up");
+    },
+  });
+  assert.equal(result.exitCode, 2);
+  assert.equal(result.failures[0], "split:verify: boom during verify");
+  assert.ok(result.failures.some((line) => line.startsWith("split:verify: ") && line.includes("unlink blew up")), result.failures.join("\n"));
+
+  // Case 3: with no primary error, cleanup error is still thrown.
+  assert.throws(
+    () =>
+      withBaseTree(root, mergeBase, () => "ok", {
+        unlink: (linkPath) => {
+          cleanupPaths.push(linkPath);
+          throw new Error("standalone unlink failure");
+        },
+      }),
+    /standalone unlink failure/,
+  );
+});
+
+test("V25 plan reads size-baseline.json relative to the repository top when root is a subdirectory", (t) => {
+  const repoRoot = realpathSync(mkdtempSync(path.join(os.tmpdir(), "split-subdir-")));
+  t.after(() => rmSync(repoRoot, { recursive: true, force: true }));
+  const subRoot = path.join(repoRoot, "apps/web");
+  cpSync(FIXTURE_DIR, subRoot, { recursive: true });
+  const vendorOut = [];
+  const status = runVendor(["split", "size"], {
+    cwd: subRoot,
+    templatesDir: TEMPLATES_DIR,
+    say: (line) => vendorOut.push(line),
+  });
+  assert.equal(status, 0, vendorOut.join("\n"));
+  git(repoRoot, "init", "-q", "-b", "main");
+  git(repoRoot, "config", "user.name", "Test");
+  git(repoRoot, "config", "user.email", "test@example.com");
+  appendFileSync(path.join(repoRoot, ".git/info/exclude"), "apps/web/node_modules\n");
+  symlinkSync(PACKAGE_NODE_MODULES, path.join(subRoot, "node_modules"), "junction");
+  git(repoRoot, "add", "-A");
+  git(repoRoot, "commit", "-q", "-m", "base in subdir");
+
+  const config = loadConfig(subRoot);
+  const counted = census(subRoot, config);
+  const planned = plan(subRoot, config, counted);
+  assert.equal(planned.limit, 60);
+
+  const runCensus = spawnSync(process.execPath, ["script/split/census.mjs"], { cwd: subRoot, encoding: "utf8" });
+  assert.equal(runCensus.status, 0, runCensus.stderr);
+  const runPlan = spawnSync(process.execPath, ["script/split/plan.mjs"], { cwd: subRoot, encoding: "utf8" });
+  assert.equal(runPlan.status, 0, runPlan.stderr);
+  assert.match(runPlan.stdout, /Option T \(limit 60 lines\)/);
+});
+
+test("V26 a route stem with non-identifier characters such as comments.v2 derives a valid JS identifier", (t) => {
+  const root = fixtureRepo(t);
+  git(root, "checkout", "-q", "main");
+  rmSync(path.join(root, "server/routes/comments.ts"));
+  writeRepoFile(root, "server/routes/comments.v2.ts", [
+    'import { storage } from "../storage";',
+    "export const list = () => storage.listDrawingComments(1, 1);",
+    "export const create = () => storage.createDrawingComment({ drawingId: 1, page: 1, author: 'a', body: 'hi' });",
+    "",
+  ].join("\n"));
+  writeRepoFile(root, "server/routes/2fa.ts", [
+    'import { storage } from "../storage";',
+    "export const del = () => storage.deleteDrawingComment(1);",
+    "",
+  ].join("\n"));
+  git(root, "add", "-A");
+  git(root, "commit", "-q", "-m", "use dotted and digit route stems");
+  git(root, "checkout", "-q", "-B", "step", "main");
+
+  const planned = planOf(root);
+  const dotted = groupOf(planned, "R", "comments.v2");
+  assert.ok(dotted, "expected group comments.v2");
+  assert.equal(dotted.object, "commentsV2Methods");
+  assert.equal(dotted.type, "CommentsV2Methods");
+  assert.match(dotted.object, /^[a-zA-Z_$][a-zA-Z0-9_$]*$/);
+  assert.match(dotted.type, /^[A-Z][a-zA-Z0-9_$]*$/);
+
+  const digit = groupOf(planned, "R", "2fa");
+  assert.ok(digit, "expected group 2fa");
+  assert.equal(digit.object, "g2faMethods");
+  assert.equal(digit.type, "G2faMethods");
+  assert.match(digit.object, /^[a-zA-Z_$][a-zA-Z0-9_$]*$/);
+  assert.match(digit.type, /^[A-Z][a-zA-Z0-9_$]*$/);
+
+  writePlan(root);
+  const stepped = runStep(root, ["R", "comments.v2", "--issue", "9", "--base", "main"]);
+  assert.equal(stepped.status, 0, stepped.stderr);
   const verified = runVerify(root);
   assert.deepEqual(verified.failures, []);
   assert.equal(verified.status, 0);

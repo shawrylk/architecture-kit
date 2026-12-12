@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Node, Project, ts } from "ts-morph";
@@ -71,15 +71,22 @@ function readSpec(root, specPath) {
 // C0: a step changes only the source file, new files of its spec under targetDir, its spec, the size baseline and alsoAllowed.
 function checkScope(changes, config, spec, specPath, fail) {
   const targets = new Set([...Object.values(spec.objects), ...Object.values(spec.movedTop)]);
-  const allowed = new Set([config.file, specPath, SIZE_BASELINE, ...config.alsoAllowed]);
+  const allowed = new Set([specPath, SIZE_BASELINE, ...config.alsoAllowed]);
   for (const [status, file] of changes) {
+    if (file === config.file) {
+      if (status === "D") fail("C0 scope", file + " (" + status + "): the source file was deleted");
+      continue;
+    }
     if (allowed.has(file)) continue;
     if (status === "A" && targets.has(file) && file.startsWith(config.targetDir + "/")) continue;
-    const reason = file.startsWith(config.targetDir + "/")
-      ? status === "A"
-        ? "a new file that the step spec does not name"
-        : "a file that exists at the merge base changed"
-      : "a file outside the step";
+    let reason;
+    if (file.startsWith(config.stepsDir + "/") && !file.endsWith(".json")) {
+      reason = "not a step spec";
+    } else if (file.startsWith(config.targetDir + "/")) {
+      reason = status === "A" ? "a new file that the step spec does not name" : "a file that exists at the merge base changed";
+    } else {
+      reason = "a file outside the step";
+    }
     fail("C0 scope", file + " (" + status + "): " + reason);
   }
 }
@@ -144,6 +151,86 @@ function memberName(member) {
   return typeof member.getName === "function" ? member.getName() : undefined;
 }
 
+function propertyKeyName(property) {
+  if (typeof property.getNameNode === "function") {
+    const nameNode = property.getNameNode();
+    if (Node.isStringLiteral(nameNode) || Node.isNumericLiteral(nameNode)) return String(nameNode.getLiteralValue());
+  }
+  return memberName(property);
+}
+
+function walkTsFiles(root, relativeDir, found) {
+  const dir = path.join(root, relativeDir);
+  if (!existsSync(dir)) return;
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const relative = relativeDir === "" ? entry.name : relativeDir + "/" + entry.name;
+    if (entry.isDirectory()) {
+      if (entry.name !== "node_modules" && entry.name !== ".git") walkTsFiles(root, relative, found);
+    } else if (entry.isFile() && entry.name.endsWith(".ts")) {
+      found.push(relative);
+    }
+  }
+}
+
+// Finds every methods object in file or targetDir: any object literal passed to defineStorageMethods,
+// named in spec.objects, or named *Methods at the top level of file or a .ts file under targetDir.
+function methodsObjectsIn(root, newTree, config, spec) {
+  const defineRe = new RegExp("^" + DEFINE_CALL + "\\(" + escapeRegExp(config.className) + ", (\\w+)\\);$");
+  const definedLocals = new Set();
+  for (const statement of newTree.source.getStatements()) {
+    const match = defineRe.exec(statement.getText());
+    if (match) definedLocals.add(match[1]);
+  }
+  const imports = importTable(newTree.source);
+  const fileDir = path.posix.dirname(config.file);
+  const registered = new Set();
+  for (const local of definedLocals) {
+    const entry = imports.get(local);
+    if (entry && entry.spec.startsWith(".")) {
+      const targetFile = path.posix.join(fileDir, entry.spec) + ".ts";
+      const exportName = entry.kind === "named" ? entry.imported : local;
+      registered.add(targetFile + ":" + exportName);
+    } else {
+      registered.add(config.file + ":" + local);
+    }
+  }
+  for (const [object, file] of Object.entries(spec.objects)) {
+    registered.add(file + ":" + object);
+  }
+
+  const files = [config.file];
+  const targetTs = [];
+  walkTsFiles(root, config.targetDir, targetTs);
+  for (const file of targetTs.sort()) if (file !== config.file) files.push(file);
+
+  let extraProject = null;
+  const objects = [];
+  for (const file of files) {
+    const abs = path.join(root, file);
+    let sourceFile = file === config.file ? newTree.source : (newTree.targets[file] ?? newTree.project.getSourceFile(abs));
+    if (!sourceFile) {
+      if (!extraProject) extraProject = new Project({ skipAddingFilesFromTsConfig: true });
+      sourceFile = extraProject.addSourceFileAtPath(abs);
+    }
+    for (const statement of sourceFile.getStatements()) {
+      if (!Node.isVariableStatement(statement)) continue;
+      for (const decl of statement.getDeclarations()) {
+        const literal = decl.getInitializerIfKind(ts.SyntaxKind.ObjectLiteralExpression);
+        if (!literal) continue;
+        const name = decl.getName();
+        if (!registered.has(file + ":" + name) && !name.endsWith("Methods")) continue;
+        const keys = new Set();
+        for (const property of literal.getProperties()) {
+          const key = propertyKeyName(property);
+          if (key !== undefined) keys.add(key);
+        }
+        objects.push({ file, object: name, keys });
+      }
+    }
+  }
+  return objects;
+}
+
 // Tokens of a declaration without a leading "export", so a declaration that a step exported keeps its hash.
 function declarationHash(decl) {
   const tokens = scanTokens(decl.getText());
@@ -177,7 +264,7 @@ function openTree(root, config, extra) {
     if (existsSync(path.join(root, file))) targets[file] = project.addSourceFileAtPath(path.join(root, file));
   }
   project.resolveSourceFileDependencies();
-  return { root: toPosix(root), config, project, source, targets };
+  return { root: toPosix(root), fsRoot: root, config, project, source, targets };
 }
 
 // C1 to C5 on the base tree and the new tree.
@@ -189,6 +276,7 @@ function checkUnits(baseTree, newTree, config, spec, fail) {
     return { units: 0, identifiers: 0 };
   }
   const units = [];
+  const methodsObjects = methodsObjectsIn(newTree.fsRoot, newTree, config, spec);
   for (const [method, object] of Object.entries(spec.methods)) {
     const base = bcls.getMethod(method);
     const targetFile = newTree.targets[spec.objects[object]];
@@ -209,6 +297,13 @@ function checkUnits(baseTree, newTree, config, spec, fail) {
       continue;
     }
     if (ncls.getMembers().some((member) => memberName(member) === method)) fail("C1 member", method + " is still in the class");
+    const expectedFile = spec.objects[object];
+    for (const other of methodsObjects) {
+      if (other.file === expectedFile && other.object === object) continue;
+      if (other.keys.has(method)) {
+        fail("C1 member", method + " is also a key in " + other.object + " (" + other.file + ")");
+      }
+    }
     units.push([method, base, found[0], 0]);
   }
   for (const [name, file] of Object.entries(spec.movedTop)) {
@@ -398,12 +493,23 @@ function checkUnits(baseTree, newTree, config, spec, fail) {
   return { units: units.length, identifiers };
 }
 
+function formatVerifyError(message) {
+  const lines = String(message)
+    .split("\n")
+    .filter((line) => line.length > 0);
+  if (lines.length === 0) return ["split:verify: unexpected error"];
+  return lines.map((line) => (line.startsWith("split:verify: ") ? line : "split:verify: " + line));
+}
+
 // Checks out the merge base into a temporary worktree, links node_modules to the root, and runs fn on it.
-function withBaseTree(root, mergeBase, fn) {
+export function withBaseTree(root, mergeBase, fn, hooks = {}) {
+  const unlink = hooks.unlink ?? unlinkSync;
   const dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), "split-verify-base-")));
   const link = path.join(dir, "node_modules");
   let added = false;
   let linked = false;
+  let primaryError;
+  let hasPrimary = false;
   try {
     git(root, "worktree", "add", "--detach", "--quiet", dir, mergeBase);
     added = true;
@@ -415,23 +521,44 @@ function withBaseTree(root, mergeBase, fn) {
     symlinkSync(target, link, "junction");
     linked = true;
     return fn(dir);
+  } catch (error) {
+    primaryError = error;
+    hasPrimary = true;
+    throw error;
   } finally {
-    // Unlink the junction first. On Windows, a remove or an rm that meets it can delete the files of the real node_modules.
-    if (linked && lstatSync(link, { throwIfNoEntry: false })?.isSymbolicLink()) unlinkSync(link);
-    if (added) {
-      try {
-        git(root, "worktree", "remove", "--force", dir);
-      } catch {
-        // The prune below clears the record when the remove fails.
+    let cleanupError = null;
+    try {
+      // Unlink the junction first. On Windows, a remove or an rm that meets it can delete the files of the real node_modules.
+      if (linked && lstatSync(link, { throwIfNoEntry: false })?.isSymbolicLink()) unlink(link);
+      if (added) {
+        try {
+          git(root, "worktree", "remove", "--force", dir);
+        } catch {
+          // The prune below clears the record when the remove fails.
+        }
+      }
+      rmSync(dir, { recursive: true, force: true });
+      git(root, "worktree", "prune");
+    } catch (error) {
+      cleanupError = error;
+    }
+    if (cleanupError) {
+      if (hasPrimary) {
+        if (primaryError && typeof primaryError === "object") {
+          primaryError.cleanupError = cleanupError;
+        } else {
+          const detail = cleanupError instanceof Error ? cleanupError.message : String(cleanupError);
+          process.stderr.write("split:verify: base worktree cleanup failed: " + detail + "\n");
+        }
+      } else {
+        throw cleanupError;
       }
     }
-    rmSync(dir, { recursive: true, force: true });
-    git(root, "worktree", "prune");
   }
 }
 
 function runChecks(root, config, options) {
-  const { base, onBaseTree } = options ?? {};
+  const { base, onBaseTree, unlink } = options ?? {};
   if (typeof base !== "string" || base === "" || base.startsWith("-")) throw new SplitInputError(USAGE);
   const failures = [];
   const fail = (check, message) => failures.push(check + ": " + message);
@@ -446,11 +573,19 @@ function runChecks(root, config, options) {
   }
   const changes = changesOf(root, mergeBase);
 
-  // The rows of the stepsDir table.
+  // The rows of the stepsDir table. Only *.json files under stepsDir are step specs.
   const inSteps = changes.filter(([, file]) => file.startsWith(config.stepsDir + "/"));
-  if (inSteps.length === 0) return { exitCode: 0, failures, notes: ["split:verify: no new step spec"] };
-  const added = inSteps.filter(([status]) => status === "A").map(([, file]) => file);
-  const changed = inSteps.filter(([status]) => status !== "A").map(([, file]) => file);
+  const specChanges = inSteps.filter(([, file]) => file.endsWith(".json"));
+  const addedNonSpecs = inSteps.filter(([status, file]) => !file.endsWith(".json") && status === "A");
+  if (specChanges.length === 0) {
+    if (addedNonSpecs.length > 0) {
+      for (const [status, file] of addedNonSpecs) fail("C0 scope", file + " (" + status + "): not a step spec");
+      return { exitCode: 1, failures };
+    }
+    return { exitCode: 0, failures, notes: ["split:verify: no new step spec"] };
+  }
+  const added = specChanges.filter(([status]) => status === "A").map(([, file]) => file);
+  const changed = specChanges.filter(([status]) => status !== "A").map(([, file]) => file);
   for (const file of changed) fail("steps", file + ": a merged step spec changed. A merged spec is a record");
   if (added.length > 1) fail("steps", "one pull request holds one step, and these specs are new: " + added.join(", "));
   if (failures.length > 0) return { exitCode: 1, failures };
@@ -465,14 +600,23 @@ function runChecks(root, config, options) {
 
   const spec = readSpec(root, specPath);
   checkScope(changes, config, spec, specPath, fail);
+  if (!existsSync(path.join(root, config.file))) {
+    if (failures.length === 0) fail("C0 scope", config.file + " (D): the source file was deleted");
+    return { exitCode: 1, failures };
+  }
   const targetFiles = [...new Set([...Object.values(spec.objects), ...Object.values(spec.movedTop)])];
-  const summary = withBaseTree(root, mergeBase, (baseRoot) => {
-    if (onBaseTree) onBaseTree(baseRoot);
-    const baseTree = openTree(baseRoot, config, []);
-    const newTree = openTree(root, config, targetFiles);
-    for (const file of targetFiles) if (!newTree.targets[file]) fail("C1 member", file + ": the target file is missing");
-    return checkUnits(baseTree, newTree, config, spec, fail);
-  });
+  const summary = withBaseTree(
+    root,
+    mergeBase,
+    (baseRoot) => {
+      if (onBaseTree) onBaseTree(baseRoot);
+      const baseTree = openTree(baseRoot, config, []);
+      const newTree = openTree(root, config, targetFiles);
+      for (const file of targetFiles) if (!newTree.targets[file]) fail("C1 member", file + ": the target file is missing");
+      return checkUnits(baseTree, newTree, config, spec, fail);
+    },
+    { unlink },
+  );
   if (failures.length > 0) return { exitCode: 1, failures };
   return {
     exitCode: 0,
@@ -487,8 +631,13 @@ export function verify(root, config, options) {
     for (const note of notes) (options?.say ?? ((line) => process.stdout.write(line + "\n")))(note);
     return { exitCode, failures };
   } catch (error) {
-    if (error instanceof SplitInputError) return { exitCode: 2, failures: ["split:verify: " + error.message] };
-    throw error;
+    const message = error instanceof Error ? error.message : String(error);
+    const failures = formatVerifyError(message);
+    if (error && typeof error === "object" && error.cleanupError) {
+      const cleanup = error.cleanupError instanceof Error ? error.cleanupError.message : String(error.cleanupError);
+      failures.push(...formatVerifyError("base worktree cleanup failed: " + cleanup));
+    }
+    return { exitCode: 2, failures };
   }
 }
 
@@ -508,10 +657,16 @@ export function parseArgs(argv) {
 
 if (isMain(import.meta.url)) {
   runMain(() => {
-    const options = parseArgs(process.argv.slice(2));
-    const root = process.cwd();
-    const result = verify(root, loadConfig(root), options);
-    for (const failure of result.failures) process.stderr.write(failure + "\n");
-    return result.exitCode;
+    try {
+      const options = parseArgs(process.argv.slice(2));
+      const root = process.cwd();
+      const result = verify(root, loadConfig(root), options);
+      for (const failure of result.failures) process.stderr.write(failure + "\n");
+      return result.exitCode;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      for (const line of formatVerifyError(message)) process.stderr.write(line + "\n");
+      return 2;
+    }
   });
 }

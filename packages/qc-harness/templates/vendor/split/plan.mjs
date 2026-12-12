@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { SplitInputError, camel, closureOf, git, importTable, isMain, kebab, loadConfig, runMain, sourceSha256, topLevel } from "./lib.mjs";
+import { SplitInputError, closureOf, git, importTable, isMain, kebab, loadConfig, runMain, sourceSha256, toIdentifier, topLevel } from "./lib.mjs";
 import { CENSUS_FILE, identifierCounts, lineSpan, openSource, routeDirPrefix } from "./census.mjs";
 
 export const PLAN_FILE = ".split/split-plan.json";
@@ -11,7 +11,9 @@ const OPTIONS = ["T", "R"];
 function readLimit(root) {
   let raw;
   try {
-    raw = git(root, "show", `HEAD:${BASELINE_FILE}`);
+    const prefix = git(root, "rev-parse", "--show-prefix");
+    const repoPath = path.posix.join(prefix, BASELINE_FILE);
+    raw = git(root, "show", `HEAD:${repoPath}`);
   } catch (error) {
     throw new SplitInputError(`${BASELINE_FILE}: cannot read it at HEAD. Run the size ratchet baseline and commit it. ${error.message}`);
   }
@@ -202,8 +204,14 @@ export function plan(root, config, censusData) {
         target: `${config.targetDir}/shared/${kebab(closure[0])}.ts`,
       }));
 
+    const seenObjects = new Map();
     const planned = groups.map((group) => {
-      const object = `${camel(group.name)}Methods`;
+      const object = `${toIdentifier(group.name)}Methods`;
+      const earlier = seenObjects.get(object);
+      if (earlier) {
+        throw new SplitInputError(`option ${option}: groups ${earlier} and ${group.name} map to the same object name ${object}`);
+      }
+      seenObjects.set(object, group.name);
       return {
         name: group.name,
         key: group.key,
