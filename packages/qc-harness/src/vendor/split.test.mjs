@@ -858,3 +858,28 @@ for (const entry of PLANTED_DEFECTS) {
     assert.equal(worktrees(root).length, 1);
   });
 }
+
+test("P5e a side-effect import of the file stays where it is after a step", (t) => {
+  const root = fixtureRepo(t);
+  // Put the import in the base commit, so the base and HEAD both hold it.
+  git(root, "checkout", "-q", "main");
+  const file = path.join(root, "server/storage.ts");
+  const marker = '} from "../shared/schema";\n';
+  const before = readFileSync(file, "utf8");
+  assert.ok(before.includes(marker));
+  writeFileSync(file, before.replace(marker, marker + 'import "./db";\n'));
+  execFileSync(process.execPath, ["script/size-ratchet.mjs", "baseline", "--base", "main"], { cwd: root, stdio: "pipe" });
+  git(root, "add", "-A");
+  git(root, "commit", "-q", "--amend", "--no-edit");
+  git(root, "checkout", "-q", "-B", "step", "main");
+
+  writePlan(root);
+  const run = runStep(root, ["T", "drawing-strokes-a", "--issue", "1", "--base", "main"]);
+  assert.equal(run.status, 0, run.stderr);
+  const after = readFileSync(file, "utf8");
+  assert.equal(after.match(/^import "\.\/db";$/gm)?.length, 1);
+  const result = runVerify(root);
+  assert.deepEqual(result.failures, []);
+  assert.equal(result.status, 0);
+  typecheck(root);
+});

@@ -175,11 +175,13 @@ function moveToFile(root, config, sourceFile, targetRel, seeds) {
   }
   const back = closure.filter((name) => still.has(name));
   for (const decl of sourceFile.getImportDeclarations()) {
+    // An import with no names (a side-effect import) stays. Remove a declaration only when this step took its last name.
+    const hadNames = decl.getNamedImports().length > 0;
     for (const named of decl.getNamedImports()) {
       const local = (named.getAliasNode() ?? named.getNameNode()).getText();
       if (used.has(local) && !still.has(local)) named.remove();
     }
-    if (decl.getNamedImports().length === 0 && !decl.getDefaultImport() && !decl.getNamespaceImport()) decl.remove();
+    if (hadNames && decl.getNamedImports().length === 0 && !decl.getDefaultImport() && !decl.getNamespaceImport()) decl.remove();
   }
   if (back.length > 0) {
     let spec = path.posix.relative(srcDir, "/" + targetRel).replace(/\.ts$/, "");
