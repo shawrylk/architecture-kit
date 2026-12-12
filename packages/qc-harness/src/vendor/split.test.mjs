@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { execFileSync, spawnSync } from "node:child_process";
-import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -670,7 +670,7 @@ test("P7b the step exits 2 and leaves the tree clean for a missing issue, a stal
 
 test("P9 the split templates build repository paths with forward slashes on every OS", (t) => {
   // path.relative and path.resolve use the OS separator. A specifier or a JSON path must not come from them.
-  for (const name of ["lib", "census", "plan", "step"]) {
+  for (const name of ["lib", "census", "plan", "step", "verify"]) {
     const source = readFileSync(path.join(TEMPLATES_DIR, "split", name + ".mjs"), "utf8");
     assert.ok(!/path\.(relative|resolve|win32)\b/.test(source), name + ".mjs uses an OS path function");
   }
@@ -690,3 +690,171 @@ test("P9 the split templates build repository paths with forward slashes on ever
     assert.ok(!/(?:from|import) +["'][^"']*\\/.test(text) && !/"[^"]*[a-z]\\[a-z][^"]*"/i.test(text.replace(/\\[nrt"\\]/g, "")), file + " holds a backslash in a path");
   }
 });
+
+const SPEC_MANIFEST = {
+  files: [
+    { from: "lib.mjs", to: "script/split/lib.mjs" },
+    { from: "census.mjs", to: "script/split/census.mjs" },
+    { from: "plan.mjs", to: "script/split/plan.mjs" },
+    { from: "step.mjs", to: "script/split/step.mjs" },
+    { from: "verify.mjs", to: "script/split/verify.mjs" },
+    { from: "define-methods.ts", to: "server/storage/define-methods.ts" },
+    { to: "split.config.json", repoOwned: true },
+  ],
+};
+const PLANTED_DEFECTS_FILE = fileURLToPath(new URL("./planted-defects.json", import.meta.url));
+
+test("M1 the split manifest equals the manifest of spec Task 4", () => {
+  const manifest = JSON.parse(readFileSync(path.join(TEMPLATES_DIR, "split/manifest.json"), "utf8"));
+  assert.deepEqual(manifest, SPEC_MANIFEST);
+});
+
+function runVerify(root, { full = true, args = ["--base", "main"] } = {}) {
+  const env = { ...process.env };
+  delete env.SPLIT_FULL_TESTS;
+  if (full) env.SPLIT_FULL_TESTS = "1";
+  const run = spawnSync(process.execPath, ["script/split/verify.mjs", ...args], { cwd: root, encoding: "utf8", env });
+  return { status: run.status, stdout: run.stdout, failures: run.stderr.split("\n").filter(Boolean) };
+}
+
+function correctStep(t, group = "drawing-strokes-a") {
+  const root = fixtureRepo(t);
+  writePlan(root);
+  const run = runStep(root, ["T", group, "--issue", "1", "--base", "main"]);
+  assert.equal(run.status, 0, run.stderr);
+  return root;
+}
+
+function worktrees(root) {
+  return git(root, "worktree", "list", "--porcelain").split("\n").filter((line) => line.startsWith("worktree "));
+}
+
+test("P1 a correct step passes C0 to C5 with no failure", (t) => {
+  const root = correctStep(t);
+  const result = runVerify(root);
+  assert.deepEqual(result.failures, []);
+  assert.equal(result.status, 0);
+  assert.match(result.stdout, /^split:verify: split-steps\/0001-drawing-strokes-a\.json passes C0 to C5/m);
+});
+
+test("P1b a second step passes when the merge base holds the glue of the first step", (t) => {
+  const root = correctStep(t);
+  // The first step is merged: main moves to the head of the step branch.
+  git(root, "update-ref", "refs/heads/main", "HEAD");
+  writePlan(root);
+  const run = runStep(root, ["T", "drawing-comments", "--issue", "2", "--base", "main"]);
+  assert.equal(run.status, 0, run.stderr);
+  const source = readFileSync(path.join(root, "server/storage.ts"), "utf8");
+  assert.equal(source.match(/^export interface AppStorage extends \w+ \{\}$/gm).length, 2);
+  const result = runVerify(root);
+  assert.deepEqual(result.failures, []);
+  assert.equal(result.status, 0);
+});
+
+test("P6 verify gives the result of each row of the stepsDir table", (t) => {
+  const none = fixtureRepo(t);
+  const idle = runVerify(none, { full: false });
+  assert.equal(idle.status, 0, idle.failures.join("\n"));
+  assert.match(idle.stdout, /^split:verify: no new step spec$/m);
+  assert.equal(worktrees(none).length, 1);
+
+  const two = correctStep(t);
+  writeRepoFile(two, "split-steps/0002-other.json", "{}\n");
+  git(two, "add", "-A");
+  git(two, "commit", "-q", "-m", "second spec");
+  const twoRun = runVerify(two);
+  assert.equal(twoRun.status, 1);
+  assert.ok(twoRun.failures.some((line) => line.includes("split-steps/0001-drawing-strokes-a.json") && line.includes("split-steps/0002-other.json")), twoRun.failures.join("\n"));
+
+  const merged = correctStep(t);
+  git(merged, "update-ref", "refs/heads/main", "HEAD");
+  const specFile = path.join(merged, "split-steps/0001-drawing-strokes-a.json");
+  writeFileSync(specFile, readFileSync(specFile, "utf8").replace('"option": "T"', '"option": "R"'));
+  git(merged, "commit", "-q", "-am", "edit a merged spec");
+  const mergedRun = runVerify(merged);
+  assert.equal(mergedRun.status, 1);
+  assert.ok(mergedRun.failures.some((line) => line.includes("split-steps/0001-drawing-strokes-a.json")), mergedRun.failures.join("\n"));
+
+  const step = correctStep(t);
+  const partial = runVerify(step, { full: false });
+  assert.equal(partial.status, 1);
+  assert.ok(partial.failures.some((line) => line.includes("a step needs the full test suite")), partial.failures.join("\n"));
+
+  writeRepoFile(step, "pnpm-lock.yaml", "lockfileVersion: '9.0'\n");
+  git(step, "add", "-A");
+  git(step, "commit", "-q", "-m", "change the lock file");
+  const locked = runVerify(step);
+  assert.equal(locked.status, 1);
+  assert.ok(locked.failures.some((line) => line.includes("pnpm-lock.yaml") && line.includes("missing")), locked.failures.join("\n"));
+
+  assert.equal(runVerify(step, { args: [] }).status, 2);
+  writeFileSync(path.join(step, "server/storage.ts"), "// not committed\n", { flag: "a" });
+  const dirty = runVerify(step);
+  assert.equal(dirty.status, 2);
+  assert.ok(dirty.failures.some((line) => line.includes("the working tree has changes")), dirty.failures.join("\n"));
+  git(step, "checkout", "--", "server/storage.ts");
+  assert.equal(runVerify(step, { args: ["--base", "no-such-ref"] }).status, 2);
+});
+
+test("P6c a failing verify removes its base worktree", (t) => {
+  const root = correctStep(t);
+  const target = path.join(root, "server/storage.ts");
+  writeFileSync(target, readFileSync(target, "utf8").replace("new AppStorage();", "new AppStorage() as AppStorage;"));
+  git(root, "commit", "-q", "-am", "edit outside the moved code");
+  const result = runVerify(root);
+  assert.equal(result.status, 1);
+  assert.ok(result.failures.some((line) => line.startsWith("C3")), result.failures.join("\n"));
+  assert.deepEqual(worktrees(root), ["worktree " + root]);
+});
+
+test("P8 the base tree reaches node_modules through a link to the root", async (t) => {
+  const { verify } = await import("../../templates/vendor/split/verify.mjs");
+  const root = correctStep(t);
+  assert.equal(git(root, "ls-tree", "--name-only", "main", "node_modules"), "");
+  const seen = [];
+  const previous = process.env.SPLIT_FULL_TESTS;
+  process.env.SPLIT_FULL_TESTS = "1";
+  t.after(() => {
+    if (previous === undefined) delete process.env.SPLIT_FULL_TESTS;
+    else process.env.SPLIT_FULL_TESTS = previous;
+  });
+  const result = verify(root, loadConfig(root), {
+    base: "main",
+    say: () => {},
+    onBaseTree: (baseRoot) => {
+      const link = path.join(baseRoot, "node_modules");
+      seen.push({ link: lstatSync(link).isSymbolicLink(), target: realpathSync(link) });
+    },
+  });
+  assert.deepEqual(result, { exitCode: 0, failures: [] });
+  assert.deepEqual(seen, [{ link: true, target: realpathSync(path.join(root, "node_modules")) }]);
+  assert.equal(worktrees(root).length, 1);
+});
+
+const PLANTED_DEFECTS = JSON.parse(readFileSync(PLANTED_DEFECTS_FILE, "utf8"));
+
+test("D0 the planted defects are D1 to D7 and each names a check", () => {
+  assert.deepEqual(PLANTED_DEFECTS.map((entry) => entry.id), ["D1", "D2", "D3", "D4", "D5", "D6", "D7"]);
+  for (const entry of PLANTED_DEFECTS) {
+    assert.match(entry.expect, /^C[0-5]$/, entry.id);
+    assert.notEqual(entry.old, entry.new, entry.id);
+  }
+});
+
+for (const entry of PLANTED_DEFECTS) {
+  test(entry.id + " a planted defect in " + entry.file + " fails " + entry.expect, (t) => {
+    const root = correctStep(t);
+    const target = path.join(root, entry.file);
+    const text = readFileSync(target, "utf8");
+    // A stale defect must not pass in silence: its old text occurs exactly once after a correct step.
+    assert.equal(text.split(entry.old).length - 1, 1, entry.id + ": old text must occur exactly once in " + entry.file);
+    writeFileSync(target, text.replace(entry.old, () => entry.new));
+    if (entry.add) writeRepoFile(root, entry.add.file, entry.add.text);
+    git(root, "add", "-A");
+    git(root, "commit", "-q", "-m", "plant " + entry.id);
+    const result = runVerify(root);
+    assert.equal(result.status, 1, entry.id + " passed verify");
+    assert.ok(result.failures.some((line) => line.startsWith(entry.expect + " ")), entry.id + ":\n" + result.failures.join("\n"));
+    assert.equal(worktrees(root).length, 1);
+  });
+}

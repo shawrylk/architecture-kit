@@ -1,0 +1,423 @@
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { Node, Project, ts } from "ts-morph";
+import {
+  SplitInputError,
+  declName,
+  firstDiff,
+  git,
+  identifiersOf,
+  importTable,
+  isMain,
+  loadConfig,
+  runMain,
+  scanTokens,
+  sha256,
+} from "./lib.mjs";
+
+const USAGE = "usage: node verify.mjs --base <ref>";
+const SIZE_BASELINE = "size-baseline.json";
+const LOCK_FILE = "pnpm-lock.yaml";
+const DEFINE_CALL = "defineStorageMethods";
+
+const toPosix = (value) => value.split(path.sep).join("/");
+const escapeRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+// Reads the blob hash of a path at a commit, or "missing" when the commit has no such path.
+function blobOf(root, ref, file) {
+  try {
+    return execFileSync("git", ["rev-parse", "--verify", "--quiet", ref + ":" + file], {
+      cwd: root,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+  } catch {
+    return "missing";
+  }
+}
+
+// Lists the changes from the merge base to HEAD as [status, path] pairs. Renames count as a delete and an add.
+function changesOf(root, mergeBase) {
+  const out = execFileSync("git", ["diff", "--name-status", "--no-renames", "-z", mergeBase, "HEAD"], {
+    cwd: root,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+    maxBuffer: 1 << 28,
+  });
+  const parts = out.split("\0").filter(Boolean);
+  const changes = [];
+  for (let i = 0; i + 1 < parts.length; i += 2) changes.push([parts[i][0], parts[i + 1]]);
+  return changes;
+}
+
+function readSpec(root, specPath) {
+  let spec;
+  try {
+    spec = JSON.parse(readFileSync(path.join(root, specPath), "utf8"));
+  } catch (error) {
+    throw new SplitInputError(specPath + ": not valid JSON: " + error.message);
+  }
+  for (const key of ["objects", "movedTop", "methods"]) {
+    const value = spec?.[key];
+    if (value === null || typeof value !== "object" || Array.isArray(value)) {
+      throw new SplitInputError(specPath + ": " + key + " must be an object");
+    }
+  }
+  return spec;
+}
+
+// C0: a step changes only the source file, new files of its spec under targetDir, its spec, the size baseline and alsoAllowed.
+function checkScope(changes, config, spec, specPath, fail) {
+  const targets = new Set([...Object.values(spec.objects), ...Object.values(spec.movedTop)]);
+  const allowed = new Set([config.file, specPath, SIZE_BASELINE, ...config.alsoAllowed]);
+  for (const [status, file] of changes) {
+    if (allowed.has(file)) continue;
+    if (status === "A" && targets.has(file) && file.startsWith(config.targetDir + "/")) continue;
+    const reason = file.startsWith(config.targetDir + "/")
+      ? status === "A"
+        ? "a new file that the step spec does not name"
+        : "a file that exists at the merge base changed"
+      : "a file outside the step";
+    fail("C0 scope", file + " (" + status + "): " + reason);
+  }
+}
+
+// Each glue statement of this step: the type alias, the interface merge and the define call of one object of the spec.
+function glueOf(sourceFile, config, objects) {
+  const cls = escapeRegExp(config.className);
+  const typeRe = /^type (\w+) = typeof (\w+);$/;
+  const interfaceRe = new RegExp("^export interface " + cls + " extends (\\w+) \\{\\}$");
+  const defineRe = new RegExp("^" + DEFINE_CALL + "\\(" + cls + ", (\\w+)\\);$");
+  const types = new Set();
+  const glue = new Set();
+  const statements = sourceFile.getStatements();
+  for (const statement of statements) {
+    const match = typeRe.exec(statement.getText());
+    if (match && objects.has(match[2])) {
+      types.add(match[1]);
+      glue.add(statement);
+    }
+  }
+  for (const statement of statements) {
+    const text = statement.getText();
+    const asInterface = interfaceRe.exec(text);
+    if (asInterface && types.has(asInterface[1])) glue.add(statement);
+    const asDefine = defineRe.exec(text);
+    if (asDefine && objects.has(asDefine[1])) glue.add(statement);
+  }
+  return glue;
+}
+
+// The text of a class without some of its members.
+function cutMembers(cls, drop) {
+  const start = cls.getStart(true);
+  let text = cls.getText(true);
+  const spans = cls
+    .getMembers()
+    .filter((member) => drop(member))
+    .map((member) => [Math.max(0, member.getPos() - start), member.getEnd() - start])
+    .sort((a, b) => b[0] - a[0]);
+  for (const [from, to] of spans) text = text.slice(0, from) + text.slice(to);
+  return text;
+}
+
+function memberName(member) {
+  return typeof member.getName === "function" ? member.getName() : undefined;
+}
+
+// Tokens of a declaration without a leading "export", so a declaration that a step exported keeps its hash.
+function declarationHash(decl) {
+  const tokens = scanTokens(decl.getText());
+  return sha256((tokens[0] === "export" ? tokens.slice(1) : tokens).join(" "));
+}
+
+function bindingKey(tree, unit, shift, id) {
+  let symbol = id.getSymbol();
+  if (!symbol) return "none";
+  if (symbol.isAlias()) symbol = symbol.getAliasedSymbol() ?? symbol;
+  const decl = symbol.getDeclarations()[0];
+  if (!decl) return "nodecl:" + symbol.getName();
+  if (decl.getSourceFile() === unit.getSourceFile() && decl.getPos() >= unit.getPos() && decl.getEnd() <= unit.getEnd()) {
+    const offset = decl.getStart() - unit.getStart();
+    return "local:" + (offset > 0 ? offset - shift : offset) + ":" + symbol.getName();
+  }
+  const filePath = toPosix(decl.getSourceFile().getFilePath());
+  const marker = filePath.lastIndexOf("/node_modules/");
+  const relative = marker >= 0 ? filePath.slice(marker + "/node_modules/".length) : path.posix.relative(tree.root, filePath);
+  if (relative === tree.config.file || relative.startsWith(tree.config.targetDir + "/")) {
+    return "split:" + symbol.getName() + ":" + decl.getKindName() + ":" + declarationHash(decl);
+  }
+  return relative + ":" + decl.getStart();
+}
+
+function openTree(root, config, extra) {
+  const project = new Project({ tsConfigFilePath: path.join(root, "tsconfig.json"), skipAddingFilesFromTsConfig: true });
+  const source = project.addSourceFileAtPath(path.join(root, config.file));
+  const targets = {};
+  for (const file of extra) {
+    if (existsSync(path.join(root, file))) targets[file] = project.addSourceFileAtPath(path.join(root, file));
+  }
+  project.resolveSourceFileDependencies();
+  return { root: toPosix(root), config, project, source, targets };
+}
+
+// C1 to C5 on the base tree and the new tree.
+function checkUnits(baseTree, newTree, config, spec, fail) {
+  const bcls = baseTree.source.getClass(config.className);
+  const ncls = newTree.source.getClass(config.className);
+  if (!bcls || !ncls) {
+    fail("C1 member", "class " + config.className + " is missing in " + (bcls ? "HEAD" : "the merge base"));
+    return { units: 0, identifiers: 0 };
+  }
+  const units = [];
+  for (const [method, object] of Object.entries(spec.methods)) {
+    const base = bcls.getMethod(method);
+    const targetFile = newTree.targets[spec.objects[object]];
+    const literal = targetFile
+      ?.getVariableDeclaration(object)
+      ?.getInitializerIfKind(ts.SyntaxKind.ObjectLiteralExpression);
+    if (!base) {
+      fail("C1 member", method + " is not a method of the base class");
+      continue;
+    }
+    if (!literal) {
+      fail("C1 member", object + " is not an object in " + spec.objects[object]);
+      continue;
+    }
+    const found = literal.getProperties().filter((property) => memberName(property) === method);
+    if (found.length !== 1 || !Node.isMethodDeclaration(found[0])) {
+      fail("C1 member", method + " is not a method of " + object + " exactly once");
+      continue;
+    }
+    if (ncls.getMembers().some((member) => memberName(member) === method)) fail("C1 member", method + " is still in the class");
+    units.push([method, base, found[0], 0]);
+  }
+  for (const [name, file] of Object.entries(spec.movedTop)) {
+    const base = baseTree.source.getStatements().find((statement) => declName(statement) === name);
+    const moved = newTree.targets[file]?.getStatements().filter((statement) => declName(statement) === name) ?? [];
+    if (!base || moved.length !== 1) {
+      fail("C1 member", name + " is not in exactly one place (" + (base ? "" : "missing at the merge base, ") + moved.length + " in " + file + ")");
+      continue;
+    }
+    if (newTree.source.getStatements().some((statement) => declName(statement) === name)) fail("C1 member", name + " is still in " + config.file);
+    const exported = typeof base.hasExportKeyword === "function" && base.hasExportKeyword();
+    units.push([name, base, moved[0], exported ? 0 : 1]);
+  }
+
+  // C2: the tokens of each unit are the same, except one added export.
+  for (const [name, base, moved, added] of units) {
+    const before = scanTokens(base.getText(true));
+    let after = scanTokens(moved.getText(true));
+    if (added) {
+      if (after[0] !== "export") {
+        fail("C2 tokens", name + ": expected one added export");
+        continue;
+      }
+      after = after.slice(1);
+    }
+    const diff = firstDiff(before, after);
+    if (diff !== null) fail("C2 tokens", name + " differs at token " + diff);
+  }
+
+  // C3: the rest of the file has the same tokens, outside imports and the glue of this step.
+  const movedTop = new Set(Object.keys(spec.movedTop));
+  const methods = new Set(Object.keys(spec.methods));
+  const glue = glueOf(newTree.source, config, new Set(Object.keys(spec.objects)));
+  const restBase = baseTree.source
+    .getStatements()
+    .filter((statement) => !Node.isImportDeclaration(statement) && !movedTop.has(declName(statement)))
+    .flatMap((statement) => scanTokens(statement === bcls ? cutMembers(bcls, (member) => methods.has(memberName(member))) : statement.getText(true)));
+  const restNew = newTree.source
+    .getStatements()
+    .filter((statement) => !Node.isImportDeclaration(statement) && !glue.has(statement))
+    .flatMap((statement) => scanTokens(statement.getText(true)));
+  const restDiff = firstDiff(restBase, restNew);
+  if (restDiff !== null) fail("C3 rest", config.file + " differs at token " + restDiff);
+
+  // C3: each import of the file is the same as at the merge base, or is a new import of a name this step moved
+  // into targetDir, or of the define helper. A dropped import name is unused.
+  const fileDir = path.posix.dirname(config.file);
+  const homeOf = new Map([[DEFINE_CALL, config.defineHelper]]);
+  for (const [name, file] of Object.entries(spec.movedTop)) homeOf.set(name, file);
+  for (const [name, file] of Object.entries(spec.objects)) homeOf.set(name, file);
+  const pointsHome = (local, entry) => {
+    const home = homeOf.get(local);
+    if (!home || !home.startsWith(config.targetDir + "/") || entry.kind !== "named" || entry.imported !== local) return false;
+    return entry.spec.startsWith(".") && path.posix.join(fileDir, entry.spec) + ".ts" === home;
+  };
+  const baseImports = importTable(baseTree.source);
+  const newImports = importTable(newTree.source);
+  for (const [local, entry] of newImports) {
+    const old = baseImports.get(local);
+    if (old) {
+      const same = old.spec === entry.spec && old.kind === entry.kind && old.imported === entry.imported && old.typeOnly === entry.typeOnly;
+      if (!same) fail("C3 rest", local + " from " + entry.spec + " was imported from " + old.spec + " at the merge base");
+    } else if (!pointsHome(local, entry)) {
+      fail("C3 rest", local + " from " + entry.spec + " is a new import that this step does not explain");
+    }
+  }
+  const used = new Set();
+  for (const statement of newTree.source.getStatements()) {
+    if (!Node.isImportDeclaration(statement)) for (const name of identifiersOf(statement)) used.add(name);
+  }
+  for (const [local] of baseImports) {
+    if (!newImports.has(local) && used.has(local)) fail("C3 rest", local + " was dropped from the imports but is still used");
+  }
+
+  // C4: each identifier of each unit binds to the same declaration.
+  let identifiers = 0;
+  for (const [name, base, moved, added] of units) {
+    const before = base.getDescendantsOfKind(ts.SyntaxKind.Identifier);
+    const after = moved.getDescendantsOfKind(ts.SyntaxKind.Identifier);
+    if (before.length !== after.length) {
+      fail("C4 binding", name + ": identifier count " + before.length + " vs " + after.length);
+      continue;
+    }
+    for (let i = 0; i < before.length; i += 1) {
+      identifiers += 1;
+      const keyBefore = bindingKey(baseTree, base, 0, before[i]);
+      const keyAfter = bindingKey(newTree, moved, added ? "export ".length : 0, after[i]);
+      if (keyBefore !== keyAfter) {
+        fail("C4 binding", name + " identifier " + before[i].getText() + " line " + before[i].getStartLineNumber() + ": " + keyBefore + " vs " + keyAfter);
+      }
+    }
+  }
+
+  // C5: the class has the same member names, and each member has the same type.
+  const typeText = (tree, cls, symbol) =>
+    tree.project.getTypeChecker().getTypeText(symbol.getTypeAtLocation(cls), cls, ts.TypeFormatFlags.NoTruncation);
+  const baseType = bcls.getType();
+  const newType = ncls.getType();
+  const baseNames = baseType.getProperties().map((symbol) => symbol.getName()).sort();
+  const newNames = newType.getProperties().map((symbol) => symbol.getName()).sort();
+  const lost = baseNames.filter((name) => !newNames.includes(name));
+  const gained = newNames.filter((name) => !baseNames.includes(name));
+  if (lost.length > 0 || gained.length > 0) {
+    fail("C5 shape", "member names differ: " + [...lost.map((name) => "-" + name), ...gained.map((name) => "+" + name)].join(", "));
+  }
+  for (const name of baseNames) {
+    const before = baseType.getProperty(name);
+    const after = newType.getProperty(name);
+    if (!before || !after) continue;
+    const typeBefore = typeText(baseTree, bcls, before);
+    const typeAfter = typeText(newTree, ncls, after);
+    if (typeBefore !== typeAfter) fail("C5 shape", name + ": " + typeBefore + " vs " + typeAfter);
+  }
+  return { units: units.length, identifiers };
+}
+
+// Checks out the merge base into a temporary worktree, links node_modules to the root, and runs fn on it.
+function withBaseTree(root, mergeBase, fn) {
+  const dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), "split-verify-base-")));
+  let added = false;
+  try {
+    git(root, "worktree", "add", "--detach", "--quiet", dir, mergeBase);
+    added = true;
+    const link = path.join(dir, "node_modules");
+    if (existsSync(link)) {
+      throw new SplitInputError("the merge base holds node_modules. A base tree must reach packages through the link");
+    }
+    const target = path.join(root, "node_modules");
+    if (!existsSync(target)) throw new SplitInputError("node_modules: not found in " + root + ". Install the packages first");
+    symlinkSync(target, link, "junction");
+    return fn(dir);
+  } finally {
+    if (added) {
+      try {
+        git(root, "worktree", "remove", "--force", dir);
+      } catch {
+        // The prune below clears the record when the remove fails.
+      }
+    }
+    rmSync(dir, { recursive: true, force: true });
+    git(root, "worktree", "prune");
+  }
+}
+
+function runChecks(root, config, options) {
+  const { base, onBaseTree } = options ?? {};
+  if (typeof base !== "string" || base === "" || base.startsWith("-")) throw new SplitInputError(USAGE);
+  const failures = [];
+  const fail = (check, message) => failures.push(check + ": " + message);
+  let mergeBase;
+  try {
+    mergeBase = git(root, "merge-base", base, "HEAD");
+  } catch (error) {
+    throw new SplitInputError("--base " + base + ": no merge base with HEAD: " + error.message);
+  }
+  if (git(root, "status", "--porcelain", "--untracked-files=no") !== "") {
+    throw new SplitInputError("the working tree has changes to tracked files. Commit them, so verify reads HEAD");
+  }
+  const changes = changesOf(root, mergeBase);
+
+  // The rows of the stepsDir table.
+  const inSteps = changes.filter(([, file]) => file.startsWith(config.stepsDir + "/"));
+  if (inSteps.length === 0) return { exitCode: 0, failures, notes: ["split:verify: no new step spec"] };
+  const added = inSteps.filter(([status]) => status === "A").map(([, file]) => file);
+  const changed = inSteps.filter(([status]) => status !== "A").map(([, file]) => file);
+  for (const file of changed) fail("steps", file + ": a merged step spec changed. A merged spec is a record");
+  if (added.length > 1) fail("steps", "one pull request holds one step, and these specs are new: " + added.join(", "));
+  if (failures.length > 0) return { exitCode: 1, failures };
+  const specPath = added[0];
+
+  // Steps 1 and 2: the full test suite runs, and the packages do not change.
+  if (process.env.SPLIT_FULL_TESTS !== "1") fail("C8 tests", "a step needs the full test suite. Set SPLIT_FULL_TESTS=1 only with the full-ci scope");
+  const lockBase = blobOf(root, mergeBase, LOCK_FILE);
+  const lockHead = blobOf(root, "HEAD", LOCK_FILE);
+  if (lockBase !== lockHead) fail("lockfile", LOCK_FILE + " changed: " + lockBase + " vs " + lockHead + ". A step does not change packages");
+  if (failures.length > 0) return { exitCode: 1, failures };
+
+  const spec = readSpec(root, specPath);
+  checkScope(changes, config, spec, specPath, fail);
+  const targetFiles = [...new Set([...Object.values(spec.objects), ...Object.values(spec.movedTop)])];
+  const summary = withBaseTree(root, mergeBase, (baseRoot) => {
+    if (onBaseTree) onBaseTree(baseRoot);
+    const baseTree = openTree(baseRoot, config, []);
+    const newTree = openTree(root, config, targetFiles);
+    for (const file of targetFiles) if (!newTree.targets[file]) fail("C1 member", file + ": the target file is missing");
+    return checkUnits(baseTree, newTree, config, spec, fail);
+  });
+  if (failures.length > 0) return { exitCode: 1, failures };
+  return {
+    exitCode: 0,
+    failures,
+    notes: ["split:verify: " + specPath + " passes C0 to C5 (" + summary.units + " units, " + summary.identifiers + " identifiers)"],
+  };
+}
+
+export function verify(root, config, options) {
+  try {
+    const { exitCode, failures, notes = [] } = runChecks(root, config, options);
+    for (const note of notes) (options?.say ?? ((line) => process.stdout.write(line + "\n")))(note);
+    return { exitCode, failures };
+  } catch (error) {
+    if (error instanceof SplitInputError) return { exitCode: 2, failures: ["split:verify: " + error.message] };
+    throw error;
+  }
+}
+
+export function parseArgs(argv) {
+  const options = {};
+  for (let i = 0; i < argv.length; i += 1) {
+    if (argv[i] === "--base" && i + 1 < argv.length) {
+      options.base = argv[i + 1];
+      i += 1;
+    } else {
+      throw new SplitInputError(USAGE);
+    }
+  }
+  if (!options.base) throw new SplitInputError(USAGE);
+  return options;
+}
+
+if (isMain(import.meta.url)) {
+  runMain(() => {
+    const options = parseArgs(process.argv.slice(2));
+    const root = process.cwd();
+    const result = verify(root, loadConfig(root), options);
+    for (const failure of result.failures) process.stderr.write(failure + "\n");
+    return result.exitCode;
+  });
+}
