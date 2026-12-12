@@ -117,8 +117,9 @@ function rewrite(sourceFile, cls, config, group) {
 
 // Step P, in memory: move the closure of the seeds to the target file. Copy the bytes and add only "export".
 function moveToFile(root, config, sourceFile, targetRel, seeds) {
-  const srcPath = path.join(root, config.file);
-  const tgtPath = path.join(root, targetRel);
+  // Import specifiers and spec paths use forward slashes on every OS, so they use the posix functions only.
+  const srcDir = path.posix.dirname("/" + config.file);
+  const tgtDir = path.posix.dirname("/" + targetRel);
   const tops = topLevel(sourceFile);
   const { names: closure, stopHit } = closureOf(seeds, tops, config.stop);
   if (stopHit) {
@@ -131,7 +132,7 @@ function moveToFile(root, config, sourceFile, targetRel, seeds) {
   const imports = importTable(sourceFile);
   const rebase = (spec) => {
     if (!spec.startsWith(".")) return spec;
-    const relative = path.relative(path.dirname(tgtPath), path.resolve(path.dirname(srcPath), spec));
+    const relative = path.posix.relative(tgtDir, path.posix.resolve(srcDir, spec));
     return relative.startsWith(".") ? relative : "./" + relative;
   };
   const full = sourceFile.getFullText();
@@ -181,7 +182,7 @@ function moveToFile(root, config, sourceFile, targetRel, seeds) {
     if (decl.getNamedImports().length === 0 && !decl.getDefaultImport() && !decl.getNamespaceImport()) decl.remove();
   }
   if (back.length > 0) {
-    let spec = path.relative(path.dirname(srcPath), tgtPath).replace(/\.ts$/, "");
+    let spec = path.posix.relative(srcDir, "/" + targetRel).replace(/\.ts$/, "");
     if (!spec.startsWith(".")) spec = "./" + spec;
     const existing = sourceFile
       .getImportDeclarations()

@@ -667,3 +667,26 @@ test("P7b the step exits 2 and leaves the tree clean for a missing issue, a stal
   assert.match(dirty.stderr, /not clean/);
   assert.equal(git(root, "rev-list", "--count", "main..HEAD"), "1");
 });
+
+test("P9 the split templates build repository paths with forward slashes on every OS", (t) => {
+  // path.relative and path.resolve use the OS separator. A specifier or a JSON path must not come from them.
+  for (const name of ["lib", "census", "plan", "step"]) {
+    const source = readFileSync(path.join(TEMPLATES_DIR, "split", name + ".mjs"), "utf8");
+    assert.ok(!/path\.(relative|resolve|win32)\b/.test(source), name + ".mjs uses an OS path function");
+  }
+  const root = fixtureRepo(t);
+  writePlan(root);
+  assert.equal(runStep(root, ["T", "drawing-strokes-a", "--issue", "1", "--base", "main"]).status, 0);
+  const written = [
+    ".split/split-census.json",
+    ".split/split-plan.json",
+    "split-steps/0001-drawing-strokes-a.json",
+    "server/storage.ts",
+    "server/storage/drawing-strokes-a.ts",
+    "server/storage/shared/with-page-guard.ts",
+  ];
+  for (const file of written) {
+    const text = readFileSync(path.join(root, file), "utf8");
+    assert.ok(!/(?:from|import) +["'][^"']*\\/.test(text) && !/"[^"]*[a-z]\\[a-z][^"]*"/i.test(text.replace(/\\[nrt"\\]/g, "")), file + " holds a backslash in a path");
+  }
+});
