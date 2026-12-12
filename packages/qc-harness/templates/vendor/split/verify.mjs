@@ -123,6 +123,14 @@ function cutMembers(cls, drop) {
   return text;
 }
 
+// The local names that one import declaration binds. An import with no names runs its module for an effect only.
+function bindingNames(decl) {
+  const names = decl.getNamedImports().map((named) => (named.getAliasNode() ?? named.getNameNode()).getText());
+  if (decl.getDefaultImport()) names.push(decl.getDefaultImport().getText());
+  if (decl.getNamespaceImport()) names.push(decl.getNamespaceImport().getText());
+  return names;
+}
+
 function memberName(member) {
   return typeof member.getName === "function" ? member.getName() : undefined;
 }
@@ -206,6 +214,28 @@ function checkUnits(baseTree, newTree, config, spec, fail) {
     units.push([name, base, moved[0], exported ? 0 : 1]);
   }
 
+  // C1: a new target file holds only imports and the units that the step spec names for that file.
+  // Each import binds a name, and each name is used, so an import cannot run code of its own.
+  for (const [file, sourceFile] of Object.entries(newTree.targets)) {
+    const own = new Set([
+      ...Object.entries(spec.objects).filter(([, home]) => home === file).map(([name]) => name),
+      ...Object.entries(spec.movedTop).filter(([, home]) => home === file).map(([name]) => name),
+    ]);
+    const used = new Set();
+    for (const statement of sourceFile.getStatements()) {
+      if (Node.isImportDeclaration(statement)) continue;
+      if (!own.has(declName(statement))) {
+        fail("C1 member", file + ": " + statement.getText().split("\n")[0] + " is not an import or a unit of the step spec");
+      }
+      for (const name of identifiersOf(statement)) used.add(name);
+    }
+    for (const decl of sourceFile.getImportDeclarations()) {
+      const names = bindingNames(decl);
+      if (names.length === 0) fail("C1 member", file + ": " + decl.getText() + " is an import with no names");
+      for (const name of names) if (!used.has(name)) fail("C1 member", file + ": " + name + " from " + decl.getModuleSpecifierValue() + " is imported but not used");
+    }
+  }
+
   // C2: the tokens of each unit are the same, except one added export.
   for (const [name, base, moved, added] of units) {
     const before = scanTokens(base.getText(true));
@@ -258,6 +288,19 @@ function checkUnits(baseTree, newTree, config, spec, fail) {
       fail("C3 rest", local + " from " + entry.spec + " is a new import that this step does not explain");
     }
   }
+  // C3: an import with no names runs its module for an effect. The same such imports are at the merge base and at HEAD.
+  const bare = (sourceFile) =>
+    sourceFile
+      .getImportDeclarations()
+      .filter((decl) => bindingNames(decl).length === 0)
+      .map((decl) => decl.getModuleSpecifierValue())
+      .sort();
+  const bareBase = bare(baseTree.source);
+  const bareNew = bare(newTree.source);
+  if (bareBase.join("\n") !== bareNew.join("\n")) {
+    fail("C3 rest", "the imports with no names differ: [" + bareBase.join(", ") + "] vs [" + bareNew.join(", ") + "]");
+  }
+
   const used = new Set();
   for (const statement of newTree.source.getStatements()) {
     if (!Node.isImportDeclaration(statement)) for (const name of identifiersOf(statement)) used.add(name);

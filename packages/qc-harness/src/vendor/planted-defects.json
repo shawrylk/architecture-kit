@@ -51,5 +51,19 @@
       "file": "server/storage/page-guard.ts",
       "text": "export function withPageGuard<T>(page: number, work: () => Promise<T>): Promise<T> {\n  return work();\n}\n"
     }
+  },
+  {
+    "id": "D8",
+    "file": "server/storage.ts",
+    "old": "import { eq } from \"./conditions\";",
+    "new": "import { eq } from \"./conditions\";\nimport \"./routes/strokes\";",
+    "expect": "C3"
+  },
+  {
+    "id": "D9",
+    "file": "server/storage/drawing-strokes-a.ts",
+    "old": "\n};\n",
+    "new": "\n};\n\n(globalThis as any).splitProbe = 1;\n",
+    "expect": "C1"
   }
 ]
