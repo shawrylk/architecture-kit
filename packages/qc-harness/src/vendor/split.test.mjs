@@ -833,8 +833,8 @@ test("P8 the base tree reaches node_modules through a link to the root", async (
 
 const PLANTED_DEFECTS = JSON.parse(readFileSync(PLANTED_DEFECTS_FILE, "utf8"));
 
-test("D0 the planted defects are D1 to D7 and each names a check", () => {
-  assert.deepEqual(PLANTED_DEFECTS.map((entry) => entry.id), ["D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8", "D9"]);
+test("D0 the planted defects are D1 to D12 and each names a check", () => {
+  assert.deepEqual(PLANTED_DEFECTS.map((entry) => entry.id), ["D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8", "D9", "D10", "D11", "D12"]);
   for (const entry of PLANTED_DEFECTS) {
     assert.match(entry.expect, /^C[0-5]$/, entry.id);
     assert.notEqual(entry.old, entry.new, entry.id);

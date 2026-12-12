@@ -85,29 +85,38 @@ function checkScope(changes, config, spec, specPath, fail) {
 }
 
 // Each glue statement of this step: the type alias, the interface merge and the define call of one object of the spec.
+// byObject holds the statement index of each glue statement of each object, so C3 can count them and check the order.
 function glueOf(sourceFile, config, objects) {
   const cls = escapeRegExp(config.className);
   const typeRe = /^type (\w+) = typeof (\w+);$/;
   const interfaceRe = new RegExp("^export interface " + cls + " extends (\\w+) \\{\\}$");
   const defineRe = new RegExp("^" + DEFINE_CALL + "\\(" + cls + ", (\\w+)\\);$");
-  const types = new Set();
+  const typeOwner = new Map();
   const glue = new Set();
+  const byObject = new Map([...objects].map((object) => [object, { type: [], merge: [], define: [] }]));
   const statements = sourceFile.getStatements();
-  for (const statement of statements) {
+  statements.forEach((statement, index) => {
     const match = typeRe.exec(statement.getText());
     if (match && objects.has(match[2])) {
-      types.add(match[1]);
+      typeOwner.set(match[1], match[2]);
+      byObject.get(match[2]).type.push(index);
       glue.add(statement);
     }
-  }
-  for (const statement of statements) {
+  });
+  statements.forEach((statement, index) => {
     const text = statement.getText();
     const asInterface = interfaceRe.exec(text);
-    if (asInterface && types.has(asInterface[1])) glue.add(statement);
+    if (asInterface && typeOwner.has(asInterface[1])) {
+      byObject.get(typeOwner.get(asInterface[1])).merge.push(index);
+      glue.add(statement);
+    }
     const asDefine = defineRe.exec(text);
-    if (asDefine && objects.has(asDefine[1])) glue.add(statement);
-  }
-  return glue;
+    if (asDefine && objects.has(asDefine[1])) {
+      byObject.get(asDefine[1]).define.push(index);
+      glue.add(statement);
+    }
+  });
+  return { glue, byObject };
 }
 
 // The text of a class without some of its members.
@@ -214,6 +223,33 @@ function checkUnits(baseTree, newTree, config, spec, fail) {
     units.push([name, base, moved[0], exported ? 0 : 1]);
   }
 
+  // C1: the statement of each object is "export const <object> = {", then each method of the spec for this object
+  // followed by ",", then "};". So a spread, a property, a getter or a second declarator cannot add code to it.
+  for (const [object, file] of Object.entries(spec.objects)) {
+    const sourceFile = newTree.targets[file];
+    if (!sourceFile) continue;
+    const statements = sourceFile.getStatements().filter((statement) => declName(statement) === object);
+    const literal =
+      statements.length === 1 && Node.isVariableStatement(statements[0])
+        ? statements[0].getDeclarations()[0].getInitializerIfKind(ts.SyntaxKind.ObjectLiteralExpression)
+        : undefined;
+    if (!literal) {
+      fail("C1 member", file + ": " + object + " is not one object statement");
+      continue;
+    }
+    const expected = scanTokens("export const " + object + " = {");
+    for (const property of literal.getProperties()) {
+      const name = memberName(property);
+      if (!Node.isMethodDeclaration(property) || !Object.hasOwn(spec.methods, name) || spec.methods[name] !== object) {
+        fail("C1 member", file + ": " + object + " holds " + property.getText().split("\n")[0] + ", which is not a method of the step spec for " + object);
+      }
+      expected.push(...scanTokens(property.getText(true)), ",");
+    }
+    expected.push("}", ";");
+    const diff = firstDiff(expected, scanTokens(statements[0].getText(true)));
+    if (diff !== null) fail("C1 member", file + ": the statement of " + object + " holds more than its methods, at token " + diff);
+  }
+
   // C1: a new target file holds only imports and the units that the step spec names for that file.
   // Each import binds a name, and each name is used, so an import cannot run code of its own.
   for (const [file, sourceFile] of Object.entries(newTree.targets)) {
@@ -254,7 +290,18 @@ function checkUnits(baseTree, newTree, config, spec, fail) {
   // C3: the rest of the file has the same tokens, outside imports and the glue of this step.
   const movedTop = new Set(Object.keys(spec.movedTop));
   const methods = new Set(Object.keys(spec.methods));
-  const glue = glueOf(newTree.source, config, new Set(Object.keys(spec.objects)));
+  const { glue, byObject } = glueOf(newTree.source, config, new Set(Object.keys(spec.objects)));
+  // C3: each object of the spec has one type alias and one interface merge before the class, and one define call after it.
+  // Without the define call the methods are missing from the prototype at run time, and C5 cannot see that.
+  const classIndex = newTree.source.getStatements().indexOf(ncls);
+  for (const [object, found] of byObject) {
+    const counts = "type " + found.type.length + ", interface " + found.merge.length + ", " + DEFINE_CALL + " " + found.define.length;
+    if (found.type.length !== 1 || found.merge.length !== 1 || found.define.length !== 1) {
+      fail("C3 rest", config.file + ": " + object + " needs one type alias, one interface merge and one " + DEFINE_CALL + " call (" + counts + ")");
+    } else if (!(found.type[0] < found.merge[0] && found.merge[0] < classIndex && classIndex < found.define[0])) {
+      fail("C3 rest", config.file + ": the glue of " + object + " is not in the order type, interface, class, " + DEFINE_CALL);
+    }
+  }
   const restBase = baseTree.source
     .getStatements()
     .filter((statement) => !Node.isImportDeclaration(statement) && !movedTop.has(declName(statement)))
