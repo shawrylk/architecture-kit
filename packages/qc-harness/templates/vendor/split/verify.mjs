@@ -654,7 +654,7 @@ function runChecks(root, config, options) {
   return {
     exitCode: 0,
     failures,
-    notes: ["split:verify: " + specPath + " passes C0 to C5 (" + summary.units + " units, " + summary.identifiers + " identifiers)"],
+    notes: ["split:verify: " + specPath + " passes C0 to C5, C8 and the lockfile check (" + summary.units + " units, " + summary.identifiers + " identifiers)"],
   };
 }
 

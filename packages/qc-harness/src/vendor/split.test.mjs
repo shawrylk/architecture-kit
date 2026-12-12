@@ -759,7 +759,7 @@ test("P1 a correct step passes C0 to C5 with no failure", (t) => {
   const result = runVerify(root);
   assert.deepEqual(result.failures, []);
   assert.equal(result.status, 0);
-  assert.match(result.stdout, /^split:verify: split-steps\/0001-drawing-strokes-a\.json passes C0 to C5/m);
+  assert.match(result.stdout, /^split:verify: split-steps\/0001-drawing-strokes-a\.json passes C0 to C5, C8 and the lockfile check \(/m);
 });
 
 test("P1b a second step passes when the merge base holds the glue of the first step", (t) => {
@@ -1554,4 +1554,21 @@ test("V31 step withPrefix keeps the original error as cause", async () => {
   assert.ok(wrappedInput instanceof SplitInputError);
   assert.equal(wrappedInput.message, "split:step: bad input");
   assert.equal(wrappedInput.cause, input);
+});
+
+test("V32 a failed size baseline reports one reason line, not a stack trace", (t) => {
+  const root = fixtureRepo(t);
+  writePlan(root);
+  const config = { ...loadConfig(root), sizeScript: "script/missing.mjs" };
+  const head = git(root, "rev-parse", "HEAD");
+  let caught;
+  try {
+    step(root, config, { option: "T", group: "drawing-strokes-a", issue: "1", base: "main" });
+  } catch (error) {
+    caught = error;
+  }
+  assert.ok(caught instanceof Error, "expected step to throw");
+  assert.deepEqual(caught.message.split("\n").length, 1, caught.message);
+  assert.match(caught.message, /^split:step: the size baseline failed after commit R: Error: Cannot find module .*missing\.mjs/);
+  assert.equal(git(root, "rev-parse", "HEAD"), head);
 });

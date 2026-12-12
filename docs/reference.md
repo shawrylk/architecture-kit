@@ -143,7 +143,7 @@ The four commands and the helper:
 | `node script/split/census.mjs` | Reads the configured file. Records, for each method, its line span, its tables, its `this` members, its helpers and the reason for a refusal. Writes `.split/split-census.json`. |
 | `node script/split/plan.mjs` | Reads the census. Offers option T (group by table) and option R (group by route). Shows the size of each group and the groups that a stop name blocks. Writes `.split/split-plan.json`. It changes no source file. |
 | `node script/split/step.mjs <option> <group> --issue <n> --base <ref>` | Moves one group in two commits. The first commit rewrites the methods in place. The second commit moves them to their own file, writes the step spec, and updates `size-baseline.json`. It refuses a method that uses `this`, and names the reason. It changes no file when `--issue` is missing. |
-| `node script/split/verify.mjs --base <ref>` | Checks the branch against the merge base. It runs the checks C0 to C5 on the new step spec. Exit 0 means pass. Exit 1 means a check failed, and each failure names its witness. |
+| `node script/split/verify.mjs --base <ref>` | Checks the branch against the merge base. It runs the checks C0 to C5, C8 and the lockfile check on the new step spec. Exit 0 means pass. Exit 1 means a check failed, and each failure names its witness. |
 | `define-methods.ts` | Not a command. It exports `defineStorageMethods(target, methods)`. The helper adds each function to the class prototype with the descriptor of a class method. It throws when a name is defined twice. |
 
 `verify.mjs` also reads the folder `stepsDir`:

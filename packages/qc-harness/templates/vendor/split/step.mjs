@@ -37,6 +37,12 @@ function inputError(message) {
   return new SplitInputError(prefixLines(message));
 }
 
+// The one line that says why a child process failed: an error line, a size-ratchet line, or the first line.
+function reasonLine(error) {
+  const lines = (String(error.stderr ?? "") + "\n" + String(error.stdout ?? "")).split("\n").map((line) => line.trim()).filter(Boolean);
+  return lines.find((line) => /^[A-Za-z]*Error\b/.test(line) || line.startsWith("size-ratchet:")) ?? lines[0] ?? error.message;
+}
+
 export function withPrefix(error) {
   const message = prefixLines(error instanceof Error ? error.message : String(error));
   const options = { cause: error };
@@ -362,8 +368,7 @@ export function step(root, config, options) {
         stdio: ["ignore", "pipe", "pipe"],
       });
     } catch (error) {
-      const reason = String(error.stderr || error.stdout || error.message).trim();
-      throw new Error("the size baseline failed after commit R: " + reason);
+      throw new Error("the size baseline failed after commit R: " + reasonLine(error));
     }
     git(root, "add", "--", config.file, ...files.keys(), spec, SIZE_BASELINE);
     git(root, "commit", "-q", "-m", moveMessage);
