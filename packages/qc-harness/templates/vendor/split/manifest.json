@@ -1,0 +1,7 @@
+{
+  "files": [
+    { "from": "lib.mjs", "to": "script/split/lib.mjs" },
+    { "from": "define-methods.ts", "to": "server/storage/define-methods.ts" },
+    { "to": "split.config.json", "repoOwned": true }
+  ]
+}

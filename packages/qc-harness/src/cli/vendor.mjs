@@ -25,12 +25,13 @@ function loadManifest(templatesDir, pack) {
   }
   if (!Array.isArray(manifest?.files)) throw new Error(`${where} needs a "files" array`);
   return manifest.files.map((entry, index) => {
-    if (unsafe(entry?.from) || unsafe(entry?.to)) throw new Error(`${where}: entry ${index} needs relative "from" and "to" paths`);
-    const repoOwned = entry.repoOwned === true;
+    const repoOwned = entry?.repoOwned === true;
+    if (unsafe(entry?.to) || (!repoOwned && unsafe(entry?.from))) throw new Error(`${where}: entry ${index} needs relative "from" and "to" paths`);
     if (entry.to.endsWith(".json") && !repoOwned) throw new Error(`${where}: entry ${index} (${entry.to}) is JSON and needs "repoOwned": true`);
+    if (repoOwned) return { to: entry.to, repoOwned: true, source: null, templatePath: null };
     const source = path.join(templatesDir, pack, entry.from);
-    if (!repoOwned && !existsSync(source)) throw new Error(`${where}: entry ${index} names a missing template ${entry.from}`);
-    return { to: entry.to, repoOwned, source, templatePath: `templates/vendor/${pack}/${entry.from}` };
+    if (!existsSync(source)) throw new Error(`${where}: entry ${index} names a missing template ${entry.from}`);
+    return { to: entry.to, repoOwned: false, source, templatePath: `templates/vendor/${pack}/${entry.from}` };
   });
 }
 

@@ -182,3 +182,18 @@ test("V11 qc vendor --check runs with an invalid qc.config.json", (t) => {
   const result = qc("--check", "size");
   assert.equal(result.status, 0, result.stdout + result.stderr);
 });
+
+test("V12 a repo-owned entry needs no from path, and any other entry still does", (t) => {
+  const cwd = tmp(t);
+  const templatesDir = packs(t, { owned: [{ to: "owned.config.json", repoOwned: true }] });
+  const lines = [];
+  assert.equal(runVendor(["owned"], { cwd, version: "1.0.0", templatesDir, say: quiet(lines) }), 0, lines.join("\n"));
+  assert.ok(lines.some((line) => line.includes("owned.config.json") && line.includes("missing")));
+  write(cwd, "owned.config.json", "{}\n");
+  assert.equal(runVendor(["owned", "--check"], { cwd, version: "1.0.0", templatesDir, say: quiet([]) }), 0);
+  write(templatesDir, "nofrom/manifest.json", JSON.stringify({ files: [{ to: "script/nofrom.mjs" }] }));
+  const bad = [];
+  assert.equal(runVendor(["size"], { cwd, version: "1.0.0", templatesDir, say: quiet(bad) }), 2);
+  assert.ok(bad.some((line) => line.includes("nofrom") && line.includes("entry 0")));
+  assert.equal(existsSync(path.join(cwd, "script/nofrom.mjs")), false);
+});
