@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { SplitInputError, camel, closureOf, git, importTable, isMain, kebab, loadConfig, runMain, sha256, topLevel } from "./lib.mjs";
+import { SplitInputError, camel, closureOf, git, importTable, isMain, kebab, loadConfig, runMain, sourceSha256, topLevel } from "./lib.mjs";
 import { CENSUS_FILE, identifierCounts, lineSpan, openSource, routeDirPrefix } from "./census.mjs";
 
 export const PLAN_FILE = ".split/split-plan.json";
@@ -61,7 +61,7 @@ export function plan(root, config, censusData) {
     throw new SplitInputError("census: unknown version. Run split:census again.");
   }
   const { sourceFile, cls, text } = openSource(root, config);
-  if (censusData.file !== config.file || censusData.sourceSha256 !== sha256(text)) {
+  if (censusData.file !== config.file || censusData.sourceSha256 !== sourceSha256(root, config.file, text)) {
     throw new SplitInputError(`${config.file}: changed since the census. Run split:census again.`);
   }
   const limit = readLimit(root);

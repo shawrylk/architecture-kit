@@ -238,6 +238,34 @@ export function git(cwd, ...args) {
   }
 }
 
+// The text of a repository file at HEAD, read from the blob. The blob has the same bytes on every OS,
+// so a CRLF checkout (core.autocrlf=true) gives the same hash as an LF checkout.
+export function headText(root, file) {
+  try {
+    return execFileSync("git", ["cat-file", "blob", "HEAD:./" + file], {
+      cwd: root,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      maxBuffer: 1 << 28,
+    });
+  } catch (error) {
+    const reason = String(error.stderr || error.message).trim().split("\n")[0];
+    throw new SplitInputError(`${file}: not readable at HEAD in ${root}. Commit it first: ${reason}`);
+  }
+}
+
+// The sha256 of the blob of a file at HEAD. census, plan and step all use this hash.
+// It refuses when the working-tree text differs from HEAD in more than line endings,
+// because census and plan read the working tree and the hash names HEAD.
+export function sourceSha256(root, file, text) {
+  const blob = headText(root, file);
+  const lf = (value) => value.replace(/\r\n/g, "\n");
+  if (lf(text) !== lf(blob)) {
+    throw new SplitInputError(`${file}: the working tree differs from HEAD. Commit the change, then run split:census and split:plan again.`);
+  }
+  return sha256(blob);
+}
+
 export function isMain(metaUrl) {
   try {
     return Boolean(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(metaUrl));

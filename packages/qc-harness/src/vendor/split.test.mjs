@@ -189,6 +189,11 @@ test("L7 git trims its output and throws on failure, and runMain sets the exit c
   assert.equal(run("await runMain(async () => 3);").status, 3);
 });
 
+// The sha256 of the blob of server/storage.ts at HEAD: the hash that census, plan and step use.
+function headSha(root) {
+  return sha256(execFileSync("git", ["cat-file", "blob", "HEAD:server/storage.ts"], { cwd: root, encoding: "utf8" }));
+}
+
 function planOf(root) {
   const config = loadConfig(root);
   return plan(root, config, census(root, config));
@@ -204,9 +209,9 @@ function groupOf(result, option, name) {
   return result.options[option].groups.find((group) => group.name === name);
 }
 
-test("P2 census refuses the method that uses this and names the reason", () => {
-  const config = loadConfig(FIXTURE_DIR);
-  const result = census(FIXTURE_DIR, config);
+test("P2 census refuses the method that uses this and names the reason", (t) => {
+  const root = fixtureRepo(t);
+  const result = census(root, loadConfig(root));
   const byName = new Map(result.methods.map((method) => [method.name, method]));
   assert.deepEqual([...byName.keys()], [
     "listDrawingStrokes",
@@ -249,6 +254,9 @@ test("P2b census names each other refusal reason", (t) => {
     "export const storage = new AppStorage();",
     "",
   ].join("\n"));
+  git(root, "init", "-q");
+  git(root, "add", "-A");
+  git(root, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-q", "-m", "base");
   const result = census(root, loadConfig(FIXTURE_DIR));
   const reasons = result.methods.map((method) => [method.name, method.refusal]);
   assert.deepEqual(reasons, [
@@ -264,12 +272,12 @@ test("P2b census names each other refusal reason", (t) => {
   ]);
 });
 
-test("P3c census records the hash of the file and the facts of a method", () => {
-  const config = loadConfig(FIXTURE_DIR);
-  const result = census(FIXTURE_DIR, config);
+test("P3c census records the hash of the file and the facts of a method", (t) => {
+  const root = fixtureRepo(t);
+  const result = census(root, loadConfig(root));
   assert.equal(result.version, 1);
   assert.equal(result.file, "server/storage.ts");
-  assert.equal(result.sourceSha256, sha256(readFileSync(path.join(FIXTURE_DIR, "server/storage.ts"), "utf8")));
+  assert.equal(result.sourceSha256, headSha(root));
   const byName = new Map(result.methods.map((method) => [method.name, method]));
   assert.deepEqual(byName.get("getDrawingStroke"), {
     name: "getDrawingStroke",
@@ -294,8 +302,8 @@ test("P3 plan on the fixture equals the stored plan and follows the naming rules
   const root = fixtureRepo(t);
   const result = planOf(root);
   const expected = JSON.parse(readFileSync(EXPECTED_PLAN_FILE, "utf8"));
-  // The hash depends on the bytes of the fixture file, so the test adds it.
-  expected.sourceSha256 = sha256(readFileSync(path.join(root, "server/storage.ts"), "utf8"));
+  // The hash depends on the bytes of the fixture file at HEAD, so the test adds it.
+  expected.sourceSha256 = headSha(root);
   assert.deepEqual(result, expected);
   assert.equal(result.limit, 60);
 
@@ -320,6 +328,7 @@ test("P3d a method with no table or route call goes to misc", (t) => {
   const root = fixtureRepo(t);
   const file = path.join(root, "server/storage.ts");
   writeFileSync(file, readFileSync(file, "utf8").replace("return readThroughStorage(id);", "return undefined;"));
+  git(root, "commit", "-q", "-am", "drop the storage call");
   const result = planOf(root);
   for (const option of ["T", "R"]) {
     const misc = groupOf(result, option, "misc");
@@ -416,7 +425,7 @@ test("P3g the census and plan scripts write .split files and print one table for
   const first = run("script/split/census.mjs");
   assert.equal(first.status, 0, first.stderr);
   const written = JSON.parse(readFileSync(path.join(root, ".split/split-census.json"), "utf8"));
-  assert.equal(written.sourceSha256, sha256(readFileSync(path.join(root, "server/storage.ts"), "utf8")));
+  assert.equal(written.sourceSha256, headSha(root));
   const second = run("script/split/plan.mjs");
   assert.equal(second.status, 0, second.stderr);
   const saved = JSON.parse(readFileSync(path.join(root, ".split/split-plan.json"), "utf8"));
@@ -449,6 +458,7 @@ test("P3h census and plan use the instance name of the file, not a fixed name", 
   const raw = JSON.parse(readFileSync(path.join(root, "split.config.json"), "utf8"));
   raw.stop = ["AppStorage", "IAppStorage", "vault"];
   writeFileSync(path.join(root, "split.config.json"), JSON.stringify(raw, null, 2));
+  git(root, "commit", "-q", "-am", "rename the instance");
 
   const config = loadConfig(root);
   const counted = census(root, config);
@@ -666,6 +676,21 @@ test("P7b the step exits 2 and leaves the tree clean for a missing issue, a stal
   assert.equal(dirty.status, 2);
   assert.match(dirty.stderr, /not clean/);
   assert.equal(git(root, "rev-list", "--count", "main..HEAD"), "1");
+});
+
+test("P5f on a CRLF checkout with core.autocrlf=true the step does not call the plan stale", (t) => {
+  const root = fixtureRepo(t);
+  // Git for Windows sets core.autocrlf=true. The working tree then holds CRLF and the blob at HEAD holds LF.
+  git(root, "config", "core.autocrlf", "true");
+  const file = path.join(root, "server/storage.ts");
+  rmSync(file);
+  git(root, "checkout", "--", "server/storage.ts");
+  assert.ok(readFileSync(file, "utf8").includes("\r\n"), "the checkout did not write CRLF");
+  assert.equal(git(root, "status", "--porcelain"), "");
+  writePlan(root);
+  const run = runStep(root, ["T", "drawing-strokes-a", "--issue", "1", "--base", "main"]);
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(git(root, "rev-list", "--count", "main..HEAD"), "2");
 });
 
 test("P9 the split templates build repository paths with forward slashes on every OS", (t) => {

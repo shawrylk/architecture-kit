@@ -8,6 +8,7 @@ import {
   SplitInputError,
   closureOf,
   git,
+  headText,
   identifiersOf,
   importTable,
   isMain,
@@ -25,15 +26,6 @@ const posix = (...parts) => path.posix.join(...parts);
 
 function fillMessage(template, values) {
   return template.replace(/\{(group|spec|issue)\}/g, (_, key) => values[key]);
-}
-
-function gitShow(root, ref) {
-  try {
-    return execFileSync("git", ["show", ref], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 1 << 28 });
-  } catch (error) {
-    const reason = String(error.stderr || error.message).trim().split("\n")[0];
-    throw new SplitInputError("git show " + ref + ": failed: " + reason);
-  }
 }
 
 function readPlan(root) {
@@ -226,7 +218,7 @@ export function step(root, config, options) {
   if (!group) {
     throw new SplitInputError("option " + option + " has no group " + groupName);
   }
-  if (planData.sourceSha256 !== sha256(gitShow(root, "HEAD:" + config.file))) {
+  if (planData.sourceSha256 !== sha256(headText(root, config.file))) {
     throw new SplitInputError("the plan is stale: its sourceSha256 differs from " + config.file + " at HEAD. Run split:census and split:plan again.");
   }
   if (git(root, "status", "--porcelain") !== "") {

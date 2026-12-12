@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { Node, Project } from "ts-morph";
-import { SplitInputError, importTable, instanceName, isMain, loadConfig, runMain, sha256, topLevel } from "./lib.mjs";
+import { SplitInputError, importTable, instanceName, isMain, loadConfig, runMain, sourceSha256, topLevel } from "./lib.mjs";
 
 export const CENSUS_FILE = ".split/split-census.json";
 const SKIPPED_DIRS = new Set(["node_modules", ".git", ".split"]);
@@ -147,6 +147,7 @@ function usesOf(member) {
 
 export function census(root, config) {
   const { sourceFile, cls, text } = openSource(root, config);
+  const hash = sourceSha256(root, config.file, text);
   const tops = topLevel(sourceFile);
   const imports = importTable(sourceFile);
   const instance = instanceName(sourceFile, config.className);
@@ -188,7 +189,7 @@ export function census(root, config) {
       refusal: refusalOf(member, uses),
     });
   }
-  return { version: 1, file: config.file, sourceSha256: sha256(text), methods };
+  return { version: 1, file: config.file, sourceSha256: hash, methods };
 }
 
 if (isMain(import.meta.url)) {
