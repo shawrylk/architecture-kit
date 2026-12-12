@@ -1,0 +1,331 @@
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { Node } from "ts-morph";
+import { openSource } from "./census.mjs";
+import { PLAN_FILE } from "./plan.mjs";
+import {
+  SplitInputError,
+  closureOf,
+  git,
+  identifiersOf,
+  importTable,
+  isMain,
+  loadConfig,
+  runMain,
+  sha256,
+  topLevel,
+} from "./lib.mjs";
+
+const USAGE = "usage: node step.mjs <option> <group> --issue <n> --base <ref>";
+const SIZE_BASELINE = "size-baseline.json";
+const ESLINT_LINE = "// eslint-disable-next-line @typescript-eslint/no-unsafe-declaration-merging";
+
+const posix = (...parts) => path.posix.join(...parts);
+
+function fillMessage(template, values) {
+  return template.replace(/\{(group|spec|issue)\}/g, (_, key) => values[key]);
+}
+
+function gitShow(root, ref) {
+  try {
+    return execFileSync("git", ["show", ref], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 1 << 28 });
+  } catch (error) {
+    const reason = String(error.stderr || error.message).trim().split("\n")[0];
+    throw new SplitInputError("git show " + ref + ": failed: " + reason);
+  }
+}
+
+function readPlan(root) {
+  const planPath = path.join(root, PLAN_FILE);
+  if (!existsSync(planPath)) {
+    throw new SplitInputError(PLAN_FILE + ": not found. Run split:census and split:plan first.");
+  }
+  try {
+    return JSON.parse(readFileSync(planPath, "utf8"));
+  } catch (error) {
+    throw new SplitInputError(PLAN_FILE + ": not valid JSON: " + error.message);
+  }
+}
+
+function nextSpecNumber(root, stepsDir) {
+  const dir = path.join(root, stepsDir);
+  if (!existsSync(dir)) return 1;
+  let highest = 0;
+  for (const name of readdirSync(dir)) {
+    const match = /^(\d{4,})-/.exec(name);
+    if (match) highest = Math.max(highest, Number(match[1]));
+  }
+  return highest + 1;
+}
+
+function underTargetDir(config, target) {
+  if (!target.startsWith(config.targetDir + "/") || target.includes("..")) {
+    throw new SplitInputError(target + ": must be a path inside " + config.targetDir);
+  }
+}
+
+// Step R, in memory: the methods of the group move, unchanged, into one object in the same file.
+function rewrite(sourceFile, cls, config, group) {
+  const refused = [];
+  const picked = [];
+  for (const name of group.methods) {
+    const members = cls.getMembers().filter((member) => typeof member.getName === "function" && member.getName() === name);
+    if (members.length !== 1 || !Node.isMethodDeclaration(members[0])) {
+      refused.push(name + ": not exactly one method");
+      continue;
+    }
+    const method = members[0];
+    if (method.getOverloads().length > 0) refused.push(name + ": overload");
+    const modifiers = method.getModifiers().map((modifier) => modifier.getText());
+    if (modifiers.some((modifier) => modifier !== "async")) refused.push(name + ": modifier " + modifiers.join(" "));
+    let bad = null;
+    method.forEachDescendant((node) => {
+      const kind = node.getKindName();
+      if (kind === "SuperKeyword") bad = "super";
+      if (kind === "ThisKeyword") bad = "this";
+      if (Node.isIdentifier(node) && node.getText() === "arguments") bad = "arguments";
+    });
+    if (bad) refused.push(name + ": uses " + bad);
+    picked.push(method);
+  }
+  if (refused.length > 0) {
+    throw new SplitInputError("REFUSED\n" + refused.join("\n"));
+  }
+  const full = sourceFile.getFullText();
+  const pieces = picked.map((method) => full.slice(method.getPos(), method.getEnd()).replace(/^\s*\n/, ""));
+  for (const method of picked.slice().sort((a, b) => b.getPos() - a.getPos())) method.remove();
+  const index = cls.getChildIndex();
+  const { object, type } = group;
+  sourceFile.insertStatements(
+    index + 1,
+    "\n" + "const " + object + " = {\n" + pieces.map((text) => text + ",").join("\n") + "\n};\n\ndefineStorageMethods(" + config.className + ", " + object + ");",
+  );
+  sourceFile.insertStatements(
+    index,
+    "\ntype " + type + " = typeof " + object + ";\n" + ESLINT_LINE + "\nexport interface " + config.className + " extends " + type + " {}",
+  );
+  let helperSpec = path.posix.relative(path.posix.dirname(config.file), config.defineHelper).replace(/\.ts$/, "");
+  if (!helperSpec.startsWith(".")) helperSpec = "./" + helperSpec;
+  const imported = sourceFile
+    .getImportDeclarations()
+    .some((decl) => decl.getModuleSpecifierValue() === helperSpec && decl.getNamedImports().some((named) => named.getName() === "defineStorageMethods"));
+  if (!imported) {
+    sourceFile.addImportDeclaration({ moduleSpecifier: helperSpec, namedImports: ["defineStorageMethods"] });
+  }
+}
+
+// Step P, in memory: move the closure of the seeds to the target file. Copy the bytes and add only "export".
+function moveToFile(root, config, sourceFile, targetRel, seeds) {
+  const srcPath = path.join(root, config.file);
+  const tgtPath = path.join(root, targetRel);
+  const tops = topLevel(sourceFile);
+  const { names: closure, stopHit } = closureOf(seeds, tops, config.stop);
+  if (stopHit) {
+    throw new SplitInputError("REFUSED: " + stopHit.name + " uses " + stopHit.uses);
+  }
+  if (closure.length === 0) {
+    throw new SplitInputError(targetRel + ": nothing to move for " + seeds.join(", "));
+  }
+  const moved = closure.map((name) => tops.get(name));
+  const imports = importTable(sourceFile);
+  const rebase = (spec) => {
+    if (!spec.startsWith(".")) return spec;
+    const relative = path.relative(path.dirname(tgtPath), path.resolve(path.dirname(srcPath), spec));
+    return relative.startsWith(".") ? relative : "./" + relative;
+  };
+  const full = sourceFile.getFullText();
+  const body = moved.map((statement) => {
+    const raw = full.slice(statement.getPos(), statement.getEnd());
+    let text = raw.replace(/^\s*\n/, "");
+    const exported = typeof statement.hasExportKeyword === "function" && statement.hasExportKeyword();
+    if (!exported) {
+      const offset = statement.getStart() - statement.getPos() - (raw.length - text.length);
+      text = text.slice(0, offset) + "export " + text.slice(offset);
+    }
+    return text;
+  });
+  const used = new Set();
+  for (const statement of moved) for (const name of identifiersOf(statement)) used.add(name);
+  const groups = new Map();
+  for (const name of [...used].sort()) {
+    const entry = imports.get(name);
+    if (!entry) continue;
+    const spec = rebase(entry.spec);
+    if (!groups.has(spec)) groups.set(spec, []);
+    groups.get(spec).push([name, entry]);
+  }
+  const lines = [];
+  for (const [spec, list] of groups) {
+    const named = list
+      .filter(([, entry]) => entry.kind === "named")
+      .map(([name, entry]) => (entry.typeOnly ? "type " : "") + (entry.imported !== name ? entry.imported + " as " : "") + name);
+    for (const [name, entry] of list.filter(([, item]) => item.kind !== "named")) {
+      lines.push("import " + (entry.typeOnly ? "type " : "") + (entry.kind === "ns" ? "* as " + name : name) + ' from "' + spec + '";');
+    }
+    if (named.length > 0) lines.push("import { " + named.join(", ") + ' } from "' + spec + '";');
+  }
+  const text = (lines.length > 0 ? lines.join("\n") + "\n\n" : "") + body.join("\n\n") + "\n";
+
+  for (const statement of moved.slice().reverse()) statement.remove();
+  const still = new Set();
+  for (const statement of sourceFile.getStatements()) {
+    if (!Node.isImportDeclaration(statement)) for (const name of identifiersOf(statement)) still.add(name);
+  }
+  const back = closure.filter((name) => still.has(name));
+  for (const decl of sourceFile.getImportDeclarations()) {
+    for (const named of decl.getNamedImports()) {
+      const local = (named.getAliasNode() ?? named.getNameNode()).getText();
+      if (used.has(local) && !still.has(local)) named.remove();
+    }
+    if (decl.getNamedImports().length === 0 && !decl.getDefaultImport() && !decl.getNamespaceImport()) decl.remove();
+  }
+  if (back.length > 0) {
+    let spec = path.relative(path.dirname(srcPath), tgtPath).replace(/\.ts$/, "");
+    if (!spec.startsWith(".")) spec = "./" + spec;
+    const existing = sourceFile
+      .getImportDeclarations()
+      .find((decl) => decl.getModuleSpecifierValue() === spec && !decl.isTypeOnly() && !decl.getNamespaceImport());
+    if (existing) existing.addNamedImports(back);
+    else sourceFile.addImportDeclaration({ moduleSpecifier: spec, namedImports: back });
+  }
+  return { names: closure, text };
+}
+
+function normalizeInput(options) {
+  const { option, group, issue, base } = options ?? {};
+  if (typeof option !== "string" || option === "" || typeof group !== "string" || group === "") {
+    throw new SplitInputError(USAGE);
+  }
+  if (typeof base !== "string" || base === "" || base.startsWith("-")) {
+    throw new SplitInputError("--base needs a ref. " + USAGE);
+  }
+  if (issue !== undefined && !/^[1-9][0-9]*$/.test(String(issue))) {
+    throw new SplitInputError("--issue must be a positive integer");
+  }
+  return { option, group, base, issue: issue === undefined ? undefined : String(issue) };
+}
+
+export function step(root, config, options) {
+  const { option, group: groupName, base, issue } = normalizeInput(options);
+
+  // Checks before any change. Each one exits 2 with the reason.
+  const needsIssue = Object.values(config.commitMessages).some((message) => message.includes("{issue}"));
+  if (needsIssue && issue === undefined) {
+    throw new SplitInputError("--issue is missing: a commit message holds {issue}");
+  }
+  const planData = readPlan(root);
+  const optionPlan = planData.options?.[option];
+  if (!optionPlan) {
+    throw new SplitInputError("no such option: " + option);
+  }
+  const group = optionPlan.groups.find((item) => item.name === groupName);
+  if (!group) {
+    throw new SplitInputError("option " + option + " has no group " + groupName);
+  }
+  if (planData.sourceSha256 !== sha256(gitShow(root, "HEAD:" + config.file))) {
+    throw new SplitInputError("the plan is stale: its sourceSha256 differs from " + config.file + " at HEAD. Run split:census and split:plan again.");
+  }
+  if (git(root, "status", "--porcelain") !== "") {
+    throw new SplitInputError("the working tree is not clean. Commit or stash the changes first.");
+  }
+  const sharedEntries = optionPlan.shared.filter((entry) => entry.groups.includes(groupName));
+  for (const target of [group.target, ...sharedEntries.map((entry) => entry.target)]) {
+    underTargetDir(config, target);
+  }
+
+  // Dry run in memory. A refusal here leaves every file as it is.
+  const { sourceFile, cls } = openSource(root, config);
+  rewrite(sourceFile, cls, config, group);
+  const rewritten = sourceFile.getFullText();
+  const files = new Map();
+  const movedTop = {};
+  for (const entry of sharedEntries) {
+    const seeds = entry.closure.filter((name) => topLevel(sourceFile).has(name));
+    if (seeds.length === 0) continue; // an earlier step moved it already
+    const result = moveToFile(root, config, sourceFile, entry.target, seeds);
+    files.set(entry.target, result.text);
+    for (const name of result.names) movedTop[name] = entry.target;
+  }
+  const own = moveToFile(root, config, sourceFile, group.target, [group.object]);
+  files.set(group.target, own.text);
+  for (const name of own.names) if (name !== group.object) movedTop[name] = group.target;
+  for (const target of files.keys()) {
+    if (existsSync(path.join(root, target))) {
+      throw new SplitInputError(target + ": already exists");
+    }
+  }
+  const moved = sourceFile.getFullText();
+
+  const number = String(nextSpecNumber(root, config.stepsDir)).padStart(4, "0");
+  const spec = posix(config.stepsDir, number + "-" + groupName + ".json");
+  const specData = {
+    option,
+    group: groupName,
+    objects: { [group.object]: group.target },
+    movedTop,
+    methods: Object.fromEntries(group.methods.map((method) => [method, group.object])),
+  };
+  const values = { group: groupName, spec, issue: issue ?? "" };
+  const rewriteMessage = fillMessage(config.commitMessages.rewrite, values);
+  const moveMessage = fillMessage(config.commitMessages.move, values);
+
+  // Commit R.
+  writeFileSync(path.join(root, config.file), rewritten);
+  git(root, "add", "--", config.file);
+  git(root, "commit", "-q", "-m", rewriteMessage);
+  const rewriteSha = git(root, "rev-parse", "HEAD");
+
+  // Commit P.
+  writeFileSync(path.join(root, config.file), moved);
+  for (const [target, text] of files) {
+    mkdirSync(path.dirname(path.join(root, target)), { recursive: true });
+    writeFileSync(path.join(root, target), text);
+  }
+  mkdirSync(path.join(root, config.stepsDir), { recursive: true });
+  writeFileSync(path.join(root, spec), JSON.stringify(specData, null, 2) + "\n");
+  try {
+    execFileSync(process.execPath, [path.join(root, config.sizeScript), "baseline", "--base", base], {
+      cwd: root,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  } catch (error) {
+    const reason = String(error.stderr || error.stdout || error.message).trim();
+    throw new Error("the size baseline failed after commit R: " + reason);
+  }
+  git(root, "add", "--", config.file, ...files.keys(), spec, SIZE_BASELINE);
+  git(root, "commit", "-q", "-m", moveMessage);
+  const moveSha = git(root, "rev-parse", "HEAD");
+  return { spec, commits: [rewriteSha, moveSha] };
+}
+
+export function parseArgs(argv) {
+  const positional = [];
+  const flags = {};
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === "--issue" || arg === "--base") {
+      const value = argv[i + 1];
+      if (value === undefined) throw new SplitInputError(arg + " needs a value. " + USAGE);
+      flags[arg.slice(2)] = value;
+      i += 1;
+    } else if (arg.startsWith("-")) {
+      throw new SplitInputError("unknown flag " + arg + ". " + USAGE);
+    } else {
+      positional.push(arg);
+    }
+  }
+  if (positional.length !== 2) throw new SplitInputError(USAGE);
+  return { option: positional[0], group: positional[1], issue: flags.issue, base: flags.base };
+}
+
+if (isMain(import.meta.url)) {
+  await runMain(() => {
+    const root = process.cwd();
+    const config = loadConfig(root);
+    const result = step(root, config, parseArgs(process.argv.slice(2)));
+    process.stdout.write(result.spec + "\n" + result.commits.map((sha) => sha.slice(0, 7)).join(" ") + "\n");
+    return 0;
+  });
+}

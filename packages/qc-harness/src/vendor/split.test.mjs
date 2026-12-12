@@ -9,6 +9,7 @@ import { Project } from "ts-morph";
 import { runVendor } from "../cli/vendor.mjs";
 import { census } from "../../templates/vendor/split/census.mjs";
 import { formatPlan, plan } from "../../templates/vendor/split/plan.mjs";
+import { step } from "../../templates/vendor/split/step.mjs";
 import {
   SplitInputError,
   camel,
@@ -457,4 +458,212 @@ test("P3h census and plan use the instance name of the file, not a fixed name", 
   assert.deepEqual(groupOf(result, "R", "strokes-a").methods, ["listDrawingStrokes", "getDrawingStroke", "createDrawingStroke"]);
   assert.deepEqual(groupOf(result, "R", "comments").methods, ["listDrawingComments", "createDrawingComment", "deleteDrawingComment"]);
   assert.deepEqual(result.options.R.refused[0], { method: "refreshCachedStroke", reason: "closure reaches vault" });
+});
+
+function writePlan(root) {
+  for (const script of ["census", "plan"]) {
+    const run = spawnSync(process.execPath, ["script/split/" + script + ".mjs"], { cwd: root, encoding: "utf8" });
+    assert.equal(run.status, 0, run.stderr);
+  }
+}
+
+function runStep(root, args) {
+  return spawnSync(process.execPath, ["script/split/step.mjs", ...args], { cwd: root, encoding: "utf8" });
+}
+
+function typecheck(root) {
+  const tsc = path.join(PACKAGE_NODE_MODULES, "typescript/bin/tsc");
+  const run = spawnSync(process.execPath, [tsc, "--noEmit", "-p", root], { encoding: "utf8" });
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+}
+
+function fillMessage(template, values) {
+  return template.replace(/\{(group|spec|issue)\}/g, (_, key) => values[key]);
+}
+
+function commitSubjects(root) {
+  return git(root, "log", "--format=%s", "main..HEAD").split("\n").filter(Boolean).reverse();
+}
+
+test("P5 a step on the first table group makes two commits and keeps the size baseline true", (t) => {
+  const root = fixtureRepo(t);
+  writePlan(root);
+  const run = runStep(root, ["T", "drawing-strokes-a", "--issue", "1", "--base", "main"]);
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(git(root, "rev-list", "--count", "main..HEAD"), "2");
+  assert.equal(git(root, "status", "--porcelain"), "");
+
+  const changed = git(root, "show", "--name-only", "--format=", "HEAD").split("\n").sort();
+  assert.deepEqual(changed, [
+    "server/storage.ts",
+    "server/storage/drawing-strokes-a.ts",
+    "server/storage/shared/with-page-guard.ts",
+    "size-baseline.json",
+    "split-steps/0001-drawing-strokes-a.json",
+  ]);
+  assert.deepEqual(git(root, "show", "--name-only", "--format=", "HEAD~1").split("\n"), ["server/storage.ts"]);
+
+  // The committed baseline equals what the size script writes now.
+  const committed = readFileSync(path.join(root, "size-baseline.json"), "utf8");
+  execFileSync(process.execPath, ["script/size-ratchet.mjs", "baseline", "--base", "main"], { cwd: root, stdio: "pipe" });
+  assert.equal(readFileSync(path.join(root, "size-baseline.json"), "utf8"), committed);
+  assert.equal(git(root, "status", "--porcelain"), "");
+  const check = spawnSync(process.execPath, ["script/size-ratchet.mjs", "check", "--base", "main"], { cwd: root, encoding: "utf8" });
+  assert.equal(check.status, 0, check.stdout + check.stderr);
+
+  const spec = JSON.parse(readFileSync(path.join(root, "split-steps/0001-drawing-strokes-a.json"), "utf8"));
+  assert.deepEqual(spec, {
+    option: "T",
+    group: "drawing-strokes-a",
+    objects: { drawingStrokesAMethods: "server/storage/drawing-strokes-a.ts" },
+    movedTop: {
+      withPageGuard: "server/storage/shared/with-page-guard.ts",
+      assertValidPage: "server/storage/shared/with-page-guard.ts",
+    },
+    methods: {
+      listDrawingStrokes: "drawingStrokesAMethods",
+      getDrawingStroke: "drawingStrokesAMethods",
+      createDrawingStroke: "drawingStrokesAMethods",
+    },
+  });
+  assert.equal(run.stdout.split("\n")[0], "split-steps/0001-drawing-strokes-a.json");
+
+  const moved = readFileSync(path.join(root, "server/storage/drawing-strokes-a.ts"), "utf8");
+  assert.match(moved, /^import \{ withPageGuard \} from "\.\/shared\/with-page-guard";/m);
+  assert.match(moved, /^export const drawingStrokesAMethods = \{/m);
+  const shared = readFileSync(path.join(root, "server/storage/shared/with-page-guard.ts"), "utf8");
+  assert.match(shared, /^export function withPageGuard</m);
+  assert.match(shared, /^export function assertValidPage\(/m);
+  typecheck(root);
+});
+
+test("P5c the step function returns the spec path and the two commit hashes", (t) => {
+  const root = fixtureRepo(t);
+  writePlan(root);
+  const result = step(root, loadConfig(root), { option: "R", group: "comments", issue: 7, base: "main" });
+  assert.equal(result.spec, "split-steps/0001-comments.json");
+  assert.deepEqual(result.commits, [git(root, "rev-parse", "HEAD~1"), git(root, "rev-parse", "HEAD")]);
+});
+
+test("P2d a method that uses this stays in the class after every step", (t) => {
+  const root = fixtureRepo(t);
+  writePlan(root);
+  assert.equal(runStep(root, ["T", "drawing-strokes-a", "--issue", "1", "--base", "main"]).status, 0);
+  writePlan(root);
+  assert.equal(runStep(root, ["T", "drawing-comments", "--issue", "2", "--base", "main"]).status, 0);
+  assert.ok(existsSync(path.join(root, "server/storage/drawing-comments.ts")));
+  const text = readFileSync(path.join(root, "server/storage.ts"), "utf8");
+  assert.match(text, /async getStrokeLabel\(id: number\)/);
+  assert.match(text, /this\.getDrawingStroke\(id\)/);
+  assert.match(text, /private formatTag\(/);
+  assert.ok(!text.includes("drawingStrokesAMethods = {"));
+  typecheck(root);
+});
+
+test("P2c the step refuses a method that uses this, names it, and changes no file", (t) => {
+  const root = fixtureRepo(t);
+  writePlan(root);
+  const planFile = path.join(root, ".split/split-plan.json");
+  const data = JSON.parse(readFileSync(planFile, "utf8"));
+  data.options.T.groups.find((group) => group.name === "drawing-strokes-b").methods.push("getStrokeLabel");
+  writeFileSync(planFile, JSON.stringify(data, null, 2));
+  const before = git(root, "rev-parse", "HEAD");
+  const run = runStep(root, ["T", "drawing-strokes-b", "--issue", "1", "--base", "main"]);
+  assert.equal(run.status, 2);
+  assert.match(run.stderr, /getStrokeLabel: uses this/);
+  assert.equal(git(root, "rev-parse", "HEAD"), before);
+  assert.equal(git(root, "status", "--porcelain"), "");
+});
+
+test("P5b a second step imports the shared helper and does not move it again", (t) => {
+  const root = fixtureRepo(t);
+  writePlan(root);
+  assert.equal(runStep(root, ["T", "drawing-strokes-a", "--issue", "1", "--base", "main"]).status, 0);
+  const sharedBefore = readFileSync(path.join(root, "server/storage/shared/with-page-guard.ts"), "utf8");
+  writePlan(root);
+  const run = runStep(root, ["T", "drawing-comments", "--issue", "1", "--base", "main"]);
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(git(root, "rev-list", "--count", "main..HEAD"), "4");
+  assert.equal(readFileSync(path.join(root, "server/storage/shared/with-page-guard.ts"), "utf8"), sharedBefore);
+  assert.deepEqual(git(root, "show", "--name-only", "--format=", "HEAD").split("\n").sort(), [
+    "server/storage.ts",
+    "server/storage/drawing-comments.ts",
+    "size-baseline.json",
+    "split-steps/0002-drawing-comments.json",
+  ]);
+  const spec = JSON.parse(readFileSync(path.join(root, "split-steps/0002-drawing-comments.json"), "utf8"));
+  assert.deepEqual(spec.movedTop, {});
+  const comments = readFileSync(path.join(root, "server/storage/drawing-comments.ts"), "utf8");
+  assert.match(comments, /^import \{ withPageGuard \} from "\.\/shared\/with-page-guard";/m);
+  assert.ok(!comments.includes("function withPageGuard"));
+  const source = readFileSync(path.join(root, "server/storage.ts"), "utf8");
+  assert.ok(!source.includes("with-page-guard"), "storage.ts no longer needs the shared import");
+  typecheck(root);
+});
+
+test("P5d a helper shared by two parts of one group moves to shared on the first step", (t) => {
+  const root = fixtureRepo(t);
+  writePlan(root);
+  // Stroke parts a and b both use assertValidPage in this plan, so it stays in shared.
+  const file = path.join(root, "server/storage.ts");
+  writeFileSync(file, readFileSync(file, "utf8").replace("    if (id <= 0) {\n      return 0;\n    }\n    const existing", "    assertValidPage(id);\n    const existing"));
+  git(root, "commit", "-q", "-am", "delete uses assertValidPage");
+  writePlan(root);
+  const planned = JSON.parse(readFileSync(path.join(root, ".split/split-plan.json"), "utf8"));
+  const entry = planned.options.R.shared.find((item) => item.closure.includes("assertValidPage"));
+  assert.ok(entry.groups.includes("strokes-a") && entry.groups.includes("strokes-b"));
+  const run = runStep(root, ["R", "strokes-b", "--issue", "1", "--base", "main"]);
+  assert.equal(run.status, 0, run.stderr);
+  const spec = JSON.parse(readFileSync(path.join(root, "split-steps/0001-strokes-b.json"), "utf8"));
+  for (const name of entry.closure) assert.equal(spec.movedTop[name], entry.target);
+  assert.ok(existsSync(path.join(root, entry.target)));
+  typecheck(root);
+});
+
+test("P7 the two commit messages come from the config with group, spec and issue filled in", (t) => {
+  const root = fixtureRepo(t);
+  writePlan(root);
+  const config = loadConfig(root);
+  const run = runStep(root, ["R", "comments", "--issue", "12", "--base", "main"]);
+  assert.equal(run.status, 0, run.stderr);
+  const values = { group: "comments", spec: "split-steps/0001-comments.json", issue: "12" };
+  assert.deepEqual(commitSubjects(root), [
+    fillMessage(config.commitMessages.rewrite, values),
+    fillMessage(config.commitMessages.move, values),
+  ]);
+  assert.equal(commitSubjects(root)[0], "Rewrite comments methods in place (#12, split-steps/0001-comments.json)");
+});
+
+test("P7b the step exits 2 and leaves the tree clean for a missing issue, a stale plan, an unknown group or a dirty tree", (t) => {
+  const root = fixtureRepo(t);
+  writePlan(root);
+  const head = git(root, "rev-parse", "HEAD");
+  const expectRefusal = (args, pattern) => {
+    const run = runStep(root, args);
+    assert.equal(run.status, 2, run.stdout + run.stderr);
+    assert.match(run.stderr, pattern);
+    assert.equal(git(root, "status", "--porcelain"), "");
+    assert.equal(git(root, "rev-parse", "HEAD"), head);
+  };
+  expectRefusal(["T", "drawing-strokes-a", "--base", "main"], /--issue/);
+  expectRefusal(["T", "no-such-group", "--issue", "1", "--base", "main"], /no-such-group/);
+  expectRefusal(["X", "drawing-strokes-a", "--issue", "1", "--base", "main"], /no such option/);
+  expectRefusal(["T", "drawing-strokes-a", "--issue", "1"], /--base/);
+
+  const file = path.join(root, "server/storage.ts");
+  appendFileSync(file, "\n// a change after the plan\n");
+  git(root, "commit", "-q", "-am", "change after the plan");
+  const staleHead = git(root, "rev-parse", "HEAD");
+  const stale = runStep(root, ["T", "drawing-strokes-a", "--issue", "1", "--base", "main"]);
+  assert.equal(stale.status, 2);
+  assert.match(stale.stderr, /stale/);
+  assert.equal(git(root, "status", "--porcelain"), "");
+  assert.equal(git(root, "rev-parse", "HEAD"), staleHead);
+
+  writePlan(root);
+  appendFileSync(file, "\n// an uncommitted change\n");
+  const dirty = runStep(root, ["T", "drawing-strokes-a", "--issue", "1", "--base", "main"]);
+  assert.equal(dirty.status, 2);
+  assert.match(dirty.stderr, /not clean/);
+  assert.equal(git(root, "rev-list", "--count", "main..HEAD"), "1");
 });

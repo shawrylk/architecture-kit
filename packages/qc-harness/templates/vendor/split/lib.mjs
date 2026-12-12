@@ -117,7 +117,7 @@ function isPropertyNameIdentifier(node) {
   return false;
 }
 
-function identifiersOf(statement) {
+export function identifiersOf(statement) {
   const names = new Set();
   statement.forEachDescendant((node) => {
     if (Node.isIdentifier(node) && !isPropertyNameIdentifier(node)) {
