@@ -1,0 +1,160 @@
+{
+  "version": 1,
+  "limit": 60,
+  "options": {
+    "T": {
+      "groups": [
+        {
+          "name": "drawing-strokes-a",
+          "key": "drawingStrokes",
+          "methods": [
+            "listDrawingStrokes",
+            "getDrawingStroke",
+            "createDrawingStroke"
+          ],
+          "lines": 59,
+          "object": "drawingStrokesAMethods",
+          "type": "DrawingStrokesAMethods",
+          "target": "server/storage/drawing-strokes-a.ts",
+          "helpers": [
+            "withPageGuard",
+            "assertValidPage"
+          ]
+        },
+        {
+          "name": "drawing-strokes-b",
+          "key": "drawingStrokes",
+          "methods": [
+            "deleteDrawingStroke"
+          ],
+          "lines": 20,
+          "object": "drawingStrokesBMethods",
+          "type": "DrawingStrokesBMethods",
+          "target": "server/storage/drawing-strokes-b.ts",
+          "helpers": []
+        },
+        {
+          "name": "drawing-comments",
+          "key": "drawingComments",
+          "methods": [
+            "listDrawingComments",
+            "createDrawingComment",
+            "deleteDrawingComment"
+          ],
+          "lines": 33,
+          "object": "drawingCommentsMethods",
+          "type": "DrawingCommentsMethods",
+          "target": "server/storage/drawing-comments.ts",
+          "helpers": [
+            "withPageGuard",
+            "assertValidPage"
+          ]
+        }
+      ],
+      "shared": [
+        {
+          "closure": [
+            "withPageGuard",
+            "assertValidPage"
+          ],
+          "groups": [
+            "drawing-comments",
+            "drawing-strokes-a"
+          ],
+          "target": "server/storage/shared/with-page-guard.ts"
+        }
+      ],
+      "refused": [
+        {
+          "method": "refreshCachedStroke",
+          "reason": "closure reaches storage"
+        },
+        {
+          "method": "formatTag",
+          "reason": "private"
+        },
+        {
+          "method": "getStrokeLabel",
+          "reason": "uses this"
+        }
+      ]
+    },
+    "R": {
+      "groups": [
+        {
+          "name": "strokes-a",
+          "key": "server/routes/strokes.ts",
+          "methods": [
+            "listDrawingStrokes",
+            "getDrawingStroke",
+            "createDrawingStroke"
+          ],
+          "lines": 59,
+          "object": "strokesAMethods",
+          "type": "StrokesAMethods",
+          "target": "server/storage/strokes-a.ts",
+          "helpers": [
+            "withPageGuard",
+            "assertValidPage"
+          ]
+        },
+        {
+          "name": "strokes-b",
+          "key": "server/routes/strokes.ts",
+          "methods": [
+            "deleteDrawingStroke"
+          ],
+          "lines": 20,
+          "object": "strokesBMethods",
+          "type": "StrokesBMethods",
+          "target": "server/storage/strokes-b.ts",
+          "helpers": []
+        },
+        {
+          "name": "comments",
+          "key": "server/routes/comments.ts",
+          "methods": [
+            "listDrawingComments",
+            "createDrawingComment",
+            "deleteDrawingComment"
+          ],
+          "lines": 33,
+          "object": "commentsMethods",
+          "type": "CommentsMethods",
+          "target": "server/storage/comments.ts",
+          "helpers": [
+            "withPageGuard",
+            "assertValidPage"
+          ]
+        }
+      ],
+      "shared": [
+        {
+          "closure": [
+            "withPageGuard",
+            "assertValidPage"
+          ],
+          "groups": [
+            "comments",
+            "strokes-a"
+          ],
+          "target": "server/storage/shared/with-page-guard.ts"
+        }
+      ],
+      "refused": [
+        {
+          "method": "refreshCachedStroke",
+          "reason": "closure reaches storage"
+        },
+        {
+          "method": "formatTag",
+          "reason": "private"
+        },
+        {
+          "method": "getStrokeLabel",
+          "reason": "uses this"
+        }
+      ]
+    }
+  }
+}

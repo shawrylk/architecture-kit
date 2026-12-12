@@ -1,12 +1,14 @@
 import { strict as assert } from "node:assert";
 import { execFileSync, spawnSync } from "node:child_process";
-import { appendFileSync, cpSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { Project } from "ts-morph";
 import { runVendor } from "../cli/vendor.mjs";
+import { census } from "../../templates/vendor/split/census.mjs";
+import { formatPlan, plan } from "../../templates/vendor/split/plan.mjs";
 import {
   SplitInputError,
   camel,
@@ -26,6 +28,7 @@ import {
 const FIXTURE_DIR = fileURLToPath(new URL("./fixtures/storage-app", import.meta.url));
 const TEMPLATES_DIR = fileURLToPath(new URL("../../templates/vendor", import.meta.url));
 const PACKAGE_NODE_MODULES = fileURLToPath(new URL("../../node_modules", import.meta.url));
+const EXPECTED_PLAN_FILE = fileURLToPath(new URL("./fixtures/expected-plan.json", import.meta.url));
 const STAMP_PREFIX = "// Vendored from architecture-harness ";
 
 function fixtureRepo(t) {
@@ -183,4 +186,249 @@ test("L7 git trims its output and throws on failure, and runMain sets the exit c
   assert.match(other.stderr, /broken/);
   assert.equal(run("await runMain(() => 0);").status, 0);
   assert.equal(run("await runMain(async () => 3);").status, 3);
+});
+
+function planOf(root) {
+  const config = loadConfig(root);
+  return plan(root, config, census(root, config));
+}
+
+function writeRepoFile(root, relative, text) {
+  const target = path.join(root, relative);
+  mkdirSync(path.dirname(target), { recursive: true });
+  writeFileSync(target, text);
+}
+
+function groupOf(result, option, name) {
+  return result.options[option].groups.find((group) => group.name === name);
+}
+
+test("P2 census refuses the method that uses this and names the reason", () => {
+  const config = loadConfig(FIXTURE_DIR);
+  const result = census(FIXTURE_DIR, config);
+  const byName = new Map(result.methods.map((method) => [method.name, method]));
+  assert.deepEqual([...byName.keys()], [
+    "listDrawingStrokes",
+    "getDrawingStroke",
+    "createDrawingStroke",
+    "deleteDrawingStroke",
+    "listDrawingComments",
+    "createDrawingComment",
+    "deleteDrawingComment",
+    "refreshCachedStroke",
+    "formatTag",
+    "getStrokeLabel",
+  ]);
+  const label = byName.get("getStrokeLabel");
+  assert.equal(label.refusal, "uses this");
+  assert.deepEqual(label.thisMembers, ["getDrawingStroke", "formatTag"]);
+  assert.equal(byName.get("formatTag").refusal, "private");
+  for (const [name, method] of byName) {
+    if (name !== "getStrokeLabel" && name !== "formatTag") assert.equal(method.refusal, null, name);
+  }
+});
+
+test("P2b census names each other refusal reason", (t) => {
+  const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "split-census-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeRepoFile(root, "server/storage.ts", [
+    "export class AppStorage {",
+    "  async plain(): Promise<number> { return 1; }",
+    "  async a(): Promise<number> { return super.valueOf(); }",
+    "  async b(): Promise<number> { return arguments.length; }",
+    "  get c(): number { return 1; }",
+    "  set c(value: number) { void value; }",
+    "  over(a: string): void;",
+    "  over(a: number): void;",
+    "  over(a: unknown): void { void a; }",
+    "  static d(): number { return 1; }",
+    "  protected async e(): Promise<number> { return 1; }",
+    "  #f(): number { return 1; }",
+    "}",
+    "export const storage = new AppStorage();",
+    "",
+  ].join("\n"));
+  const result = census(root, loadConfig(FIXTURE_DIR));
+  const reasons = result.methods.map((method) => [method.name, method.refusal]);
+  assert.deepEqual(reasons, [
+    ["plain", null],
+    ["a", "uses super"],
+    ["b", "uses arguments"],
+    ["c", "getter or setter"],
+    ["c", "getter or setter"],
+    ["over", "overload"],
+    ["d", "modifier static"],
+    ["e", "modifier protected"],
+    ["#f", "private"],
+  ]);
+});
+
+test("P3c census records the hash of the file and the facts of a method", () => {
+  const config = loadConfig(FIXTURE_DIR);
+  const result = census(FIXTURE_DIR, config);
+  assert.equal(result.version, 1);
+  assert.equal(result.file, "server/storage.ts");
+  assert.equal(result.sourceSha256, sha256(readFileSync(path.join(FIXTURE_DIR, "server/storage.ts"), "utf8")));
+  const byName = new Map(result.methods.map((method) => [method.name, method]));
+  assert.deepEqual(byName.get("getDrawingStroke"), {
+    name: "getDrawingStroke",
+    start: 59,
+    end: 74,
+    tables: [{ name: "drawingStrokes", count: 2 }],
+    routeCalls: [{ file: "server/routes/strokes.ts", count: 1 }],
+    thisMembers: [],
+    helpers: [],
+    refusal: null,
+  });
+  const list = byName.get("listDrawingStrokes");
+  assert.equal(list.start, 40);
+  assert.equal(list.end, 57);
+  assert.deepEqual(list.helpers, ["withPageGuard"]);
+  assert.deepEqual(byName.get("deleteDrawingStroke").tables, [{ name: "drawingStrokes", count: 4 }]);
+  assert.deepEqual(byName.get("refreshCachedStroke").helpers, ["readThroughStorage"]);
+  assert.deepEqual(byName.get("refreshCachedStroke").routeCalls, []);
+});
+
+test("P3 plan on the fixture equals the stored plan and follows the naming rules", (t) => {
+  const root = fixtureRepo(t);
+  const result = planOf(root);
+  const expected = JSON.parse(readFileSync(EXPECTED_PLAN_FILE, "utf8"));
+  // The hash depends on the bytes of the fixture file, so the test adds it.
+  expected.sourceSha256 = sha256(readFileSync(path.join(root, "server/storage.ts"), "utf8"));
+  assert.deepEqual(result, expected);
+  assert.equal(result.limit, 60);
+
+  for (const option of ["T", "R"]) {
+    const { groups, shared } = result.options[option];
+    for (const group of groups) {
+      assert.equal(group.object, `${camel(group.name)}Methods`);
+      assert.equal(group.type, group.object[0].toUpperCase() + group.object.slice(1));
+      assert.equal(group.target, `server/storage/${group.name}.ts`);
+    }
+    for (const entry of shared) {
+      assert.equal(entry.target, `server/storage/shared/${kebab(entry.closure[0])}.ts`);
+    }
+  }
+  for (const group of result.options.T.groups) {
+    assert.ok(group.name.startsWith(kebab(group.key)), group.name);
+  }
+  assert.equal(result.options.T.shared[0].target, "server/storage/shared/with-page-guard.ts");
+});
+
+test("P3d a method with no table or route call goes to misc", (t) => {
+  const root = fixtureRepo(t);
+  const file = path.join(root, "server/storage.ts");
+  writeFileSync(file, readFileSync(file, "utf8").replace("return readThroughStorage(id);", "return undefined;"));
+  const result = planOf(root);
+  for (const option of ["T", "R"]) {
+    const misc = groupOf(result, option, "misc");
+    assert.ok(misc, option);
+    assert.deepEqual(misc.methods, ["refreshCachedStroke"]);
+    assert.equal(misc.key, null);
+    assert.equal(misc.object, "miscMethods");
+    assert.equal(misc.type, "MiscMethods");
+    assert.equal(misc.target, "server/storage/misc.ts");
+    assert.equal(misc.lines, 7);
+    assert.ok(!result.options[option].refused.some((entry) => entry.method === "refreshCachedStroke"));
+  }
+});
+
+test("P3b option R names a group by the route file stem and ignores a route test file", (t) => {
+  const root = fixtureRepo(t);
+  const calls = Array.from({ length: 5 }, () => "storage.getDrawingStroke(1);").join("\n");
+  writeRepoFile(root, "server/routes/comments.test.ts", `import { storage } from "../storage";\n${calls}\n`);
+  writeRepoFile(root, "server/routes/comments.spec.ts", `import { storage } from "../storage";\n${calls}\n`);
+  const config = loadConfig(root);
+  const counted = census(root, config);
+  const stroke = counted.methods.find((method) => method.name === "getDrawingStroke");
+  assert.deepEqual(stroke.routeCalls, [{ file: "server/routes/strokes.ts", count: 1 }]);
+  const result = plan(root, config, counted);
+  const strokes = groupOf(result, "R", "strokes-a");
+  assert.ok(strokes.methods.includes("getDrawingStroke"));
+  assert.equal(strokes.key, "server/routes/strokes.ts");
+  assert.equal(groupOf(result, "R", "comments").key, "server/routes/comments.ts");
+});
+
+test("P3e two route files with the same stem get the path after the fixed part of routeGlob", (t) => {
+  const root = fixtureRepo(t);
+  writeRepoFile(root, "server/routes/v2/comments.ts", [
+    'import { storage } from "../../storage";',
+    "export const a = () => storage.deleteDrawingComment(1);",
+    "export const b = () => storage.deleteDrawingComment(2);",
+    "",
+  ].join("\n"));
+  const result = planOf(root);
+  const names = result.options.R.groups.map((group) => group.name);
+  assert.deepEqual(names, ["strokes-a", "strokes-b", "comments", "v2-comments"]);
+  assert.deepEqual(groupOf(result, "R", "v2-comments").methods, ["deleteDrawingComment"]);
+  assert.deepEqual(groupOf(result, "R", "comments").methods, ["listDrawingComments", "createDrawingComment"]);
+  assert.equal(groupOf(result, "R", "v2-comments").object, "v2CommentsMethods");
+});
+
+test("P4 a large group comes as parts and a group that reaches a stop name is not offered", (t) => {
+  const root = fixtureRepo(t);
+  const result = planOf(root);
+  for (const option of ["T", "R"]) {
+    const { groups, refused } = result.options[option];
+    const parts = groups.filter((group) => group.methods.some((method) => method.endsWith("DrawingStroke") || method === "listDrawingStrokes"));
+    assert.equal(parts.length, 2, option);
+    assert.ok(parts[0].name.endsWith("-a"));
+    assert.ok(parts[1].name.endsWith("-b"));
+    assert.equal(parts[0].name.slice(0, -2), parts[1].name.slice(0, -2));
+    assert.deepEqual(
+      parts.flatMap((group) => group.methods),
+      ["listDrawingStrokes", "getDrawingStroke", "createDrawingStroke", "deleteDrawingStroke"],
+    );
+    for (const group of groups) assert.ok(group.lines <= result.limit, `${group.name} has ${group.lines} lines`);
+    assert.ok(groups.every((group) => !group.methods.includes("refreshCachedStroke")));
+    assert.ok(groups.every((group) => group.name !== "misc"));
+    assert.deepEqual(refused.find((entry) => entry.method === "refreshCachedStroke"), {
+      method: "refreshCachedStroke",
+      reason: "closure reaches storage",
+    });
+  }
+});
+
+test("P3f plan reads the limit at HEAD and refuses a stale census", (t) => {
+  const root = fixtureRepo(t);
+  const config = loadConfig(root);
+  const counted = census(root, config);
+  const baseline = JSON.parse(readFileSync(path.join(root, "size-baseline.json"), "utf8"));
+  writeFileSync(path.join(root, "size-baseline.json"), JSON.stringify({ ...baseline, limit: 5 }));
+  assert.equal(plan(root, config, counted).limit, 60);
+
+  const file = path.join(root, "server/storage.ts");
+  appendFileSync(file, "// changed\n");
+  assert.throws(
+    () => plan(root, config, counted),
+    (error) => error instanceof SplitInputError && /census/.test(error.message),
+  );
+  assert.throws(
+    () => plan(root, config, { ...counted, version: 2 }),
+    (error) => error instanceof SplitInputError && /version/.test(error.message),
+  );
+});
+
+test("P3g the census and plan scripts write .split files and print one table for each option", (t) => {
+  const root = fixtureRepo(t);
+  const run = (script) => spawnSync(process.execPath, [script], { cwd: root, encoding: "utf8" });
+  const first = run("script/split/census.mjs");
+  assert.equal(first.status, 0, first.stderr);
+  const written = JSON.parse(readFileSync(path.join(root, ".split/split-census.json"), "utf8"));
+  assert.equal(written.sourceSha256, sha256(readFileSync(path.join(root, "server/storage.ts"), "utf8")));
+  const second = run("script/split/plan.mjs");
+  assert.equal(second.status, 0, second.stderr);
+  const saved = JSON.parse(readFileSync(path.join(root, ".split/split-plan.json"), "utf8"));
+  assert.deepEqual(saved, planOf(root));
+  assert.match(second.stdout, /Option T/);
+  assert.match(second.stdout, /Option R/);
+  assert.match(second.stdout, /drawing-strokes-a/);
+  assert.match(second.stdout, /closure reaches storage/);
+  assert.equal(second.stdout, formatPlan(saved) + "\n");
+  assert.equal(git(root, "status", "--porcelain"), "");
+
+  rmSync(path.join(root, ".split/split-census.json"));
+  const missing = run("script/split/plan.mjs");
+  assert.equal(missing.status, 2);
+  assert.match(missing.stderr, /split:census/);
 });
