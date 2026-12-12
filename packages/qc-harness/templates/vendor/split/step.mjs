@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { Node } from "ts-morph";
 import { openSource } from "./census.mjs";
@@ -18,11 +18,41 @@ import {
   topLevel,
 } from "./lib.mjs";
 
+const CHECK_PREFIX = "split:step";
 const USAGE = "usage: node step.mjs <option> <group> --issue <n> --base <ref>";
 const SIZE_BASELINE = "size-baseline.json";
 const ESLINT_LINE = "// eslint-disable-next-line @typescript-eslint/no-unsafe-declaration-merging";
 
 const posix = (...parts) => path.posix.join(...parts);
+
+function prefixLines(message) {
+  return String(message)
+    .split("\n")
+    .filter((line) => line.length > 0)
+    .map((line) => (line.startsWith(CHECK_PREFIX + ": ") ? line : CHECK_PREFIX + ": " + line))
+    .join("\n");
+}
+
+function inputError(message) {
+  return new SplitInputError(prefixLines(message));
+}
+
+function withPrefix(error) {
+  const message = prefixLines(error instanceof Error ? error.message : String(error));
+  return error instanceof SplitInputError ? new SplitInputError(message) : new Error(message);
+}
+
+function ensureDir(root, relDir, createdDirs) {
+  if (!relDir || relDir === ".") return;
+  let current = root;
+  for (const part of relDir.split("/")) {
+    current = path.join(current, part);
+    if (!existsSync(current)) {
+      mkdirSync(current);
+      createdDirs.push(current);
+    }
+  }
+}
 
 function fillMessage(template, values) {
   return template.replace(/\{(group|spec|issue)\}/g, (_, key) => values[key]);
@@ -31,12 +61,12 @@ function fillMessage(template, values) {
 function readPlan(root) {
   const planPath = path.join(root, PLAN_FILE);
   if (!existsSync(planPath)) {
-    throw new SplitInputError(PLAN_FILE + ": not found. Run split:census and split:plan first.");
+    throw inputError(PLAN_FILE + ": not found. Run split:census and split:plan first.");
   }
   try {
     return JSON.parse(readFileSync(planPath, "utf8"));
   } catch (error) {
-    throw new SplitInputError(PLAN_FILE + ": not valid JSON: " + error.message);
+    throw inputError(PLAN_FILE + ": not valid JSON: " + error.message);
   }
 }
 
@@ -53,7 +83,7 @@ function nextSpecNumber(root, stepsDir) {
 
 function underTargetDir(config, target) {
   if (!target.startsWith(config.targetDir + "/") || target.includes("..")) {
-    throw new SplitInputError(target + ": must be a path inside " + config.targetDir);
+    throw inputError(target + ": must be a path inside " + config.targetDir);
   }
 }
 
@@ -82,7 +112,7 @@ function rewrite(sourceFile, cls, config, group) {
     picked.push(method);
   }
   if (refused.length > 0) {
-    throw new SplitInputError("REFUSED\n" + refused.join("\n"));
+    throw inputError(refused.map((item) => "refused " + item).join("\n"));
   }
   const full = sourceFile.getFullText();
   const pieces = picked.map((method) => full.slice(method.getPos(), method.getEnd()).replace(/^\s*\n/, ""));
@@ -115,13 +145,20 @@ function moveToFile(root, config, sourceFile, targetRel, seeds) {
   const tops = topLevel(sourceFile);
   const { names: closure, stopHit } = closureOf(seeds, tops, config.stop);
   if (stopHit) {
-    throw new SplitInputError("REFUSED: " + stopHit.name + " uses " + stopHit.uses);
+    throw inputError("refused " + stopHit.name + " uses " + stopHit.uses);
   }
   if (closure.length === 0) {
-    throw new SplitInputError(targetRel + ": nothing to move for " + seeds.join(", "));
+    throw inputError(targetRel + ": nothing to move for " + seeds.join(", "));
   }
   const moved = closure.map((name) => tops.get(name));
   const imports = importTable(sourceFile);
+  const declTypeOnly = new Set();
+  for (const decl of sourceFile.getImportDeclarations()) {
+    if (!decl.isTypeOnly()) continue;
+    for (const named of decl.getNamedImports()) {
+      declTypeOnly.add((named.getAliasNode() ?? named.getNameNode()).getText());
+    }
+  }
   const rebase = (spec) => {
     if (!spec.startsWith(".")) return spec;
     const relative = path.posix.relative(tgtDir, path.posix.resolve(srcDir, spec));
@@ -148,15 +185,21 @@ function moveToFile(root, config, sourceFile, targetRel, seeds) {
     if (!groups.has(spec)) groups.set(spec, []);
     groups.get(spec).push([name, entry]);
   }
+  const formatNamed = ([name, entry], inlineType) =>
+    (inlineType && entry.typeOnly ? "type " : "") + (entry.imported !== name ? entry.imported + " as " : "") + name;
   const lines = [];
   for (const [spec, list] of groups) {
-    const named = list
-      .filter(([, entry]) => entry.kind === "named")
-      .map(([name, entry]) => (entry.typeOnly ? "type " : "") + (entry.imported !== name ? entry.imported + " as " : "") + name);
+    const namedValue = list
+      .filter(([name, entry]) => entry.kind === "named" && !declTypeOnly.has(name))
+      .map((item) => formatNamed(item, true));
+    const namedType = list
+      .filter(([name, entry]) => entry.kind === "named" && declTypeOnly.has(name))
+      .map((item) => formatNamed(item, false));
     for (const [name, entry] of list.filter(([, item]) => item.kind !== "named")) {
       lines.push("import " + (entry.typeOnly ? "type " : "") + (entry.kind === "ns" ? "* as " + name : name) + ' from "' + spec + '";');
     }
-    if (named.length > 0) lines.push("import { " + named.join(", ") + ' } from "' + spec + '";');
+    if (namedValue.length > 0) lines.push("import { " + namedValue.join(", ") + ' } from "' + spec + '";');
+    if (namedType.length > 0) lines.push("import type { " + namedType.join(", ") + ' } from "' + spec + '";');
   }
   const text = (lines.length > 0 ? lines.join("\n") + "\n\n" : "") + body.join("\n\n") + "\n";
 
@@ -168,12 +211,22 @@ function moveToFile(root, config, sourceFile, targetRel, seeds) {
   const back = closure.filter((name) => still.has(name));
   for (const decl of sourceFile.getImportDeclarations()) {
     // An import with no names (a side-effect import) stays. Remove a declaration only when this step took its last name.
-    const hadNames = decl.getNamedImports().length > 0;
+    const defaultImport = decl.getDefaultImport();
+    const namespaceImport = decl.getNamespaceImport();
+    const hadBindings = decl.getNamedImports().length > 0 || Boolean(defaultImport) || Boolean(namespaceImport);
     for (const named of decl.getNamedImports()) {
       const local = (named.getAliasNode() ?? named.getNameNode()).getText();
       if (used.has(local) && !still.has(local)) named.remove();
     }
-    if (hadNames && decl.getNamedImports().length === 0 && !decl.getDefaultImport() && !decl.getNamespaceImport()) decl.remove();
+    if (defaultImport) {
+      const local = defaultImport.getText();
+      if (used.has(local) && !still.has(local)) decl.removeDefaultImport();
+    }
+    if (namespaceImport) {
+      const local = namespaceImport.getText();
+      if (used.has(local) && !still.has(local)) decl.removeNamespaceImport();
+    }
+    if (hadBindings && decl.getNamedImports().length === 0 && !decl.getDefaultImport() && !decl.getNamespaceImport()) decl.remove();
   }
   if (back.length > 0) {
     let spec = path.posix.relative(srcDir, "/" + targetRel).replace(/\.ts$/, "");
@@ -190,13 +243,13 @@ function moveToFile(root, config, sourceFile, targetRel, seeds) {
 function normalizeInput(options) {
   const { option, group, issue, base } = options ?? {};
   if (typeof option !== "string" || option === "" || typeof group !== "string" || group === "") {
-    throw new SplitInputError(USAGE);
+    throw inputError(USAGE);
   }
   if (typeof base !== "string" || base === "" || base.startsWith("-")) {
-    throw new SplitInputError("--base needs a ref. " + USAGE);
+    throw inputError("--base needs a ref. " + USAGE);
   }
   if (issue !== undefined && !/^[1-9][0-9]*$/.test(String(issue))) {
-    throw new SplitInputError("--issue must be a positive integer");
+    throw inputError("--issue must be a positive integer");
   }
   return { option, group, base, issue: issue === undefined ? undefined : String(issue) };
 }
@@ -207,22 +260,28 @@ export function step(root, config, options) {
   // Checks before any change. Each one exits 2 with the reason.
   const needsIssue = Object.values(config.commitMessages).some((message) => message.includes("{issue}"));
   if (needsIssue && issue === undefined) {
-    throw new SplitInputError("--issue is missing: a commit message holds {issue}");
+    throw inputError("--issue is missing: a commit message holds {issue}");
   }
   const planData = readPlan(root);
   const optionPlan = planData.options?.[option];
   if (!optionPlan) {
-    throw new SplitInputError("no such option: " + option);
+    throw inputError("no such option: " + option);
   }
   const group = optionPlan.groups.find((item) => item.name === groupName);
   if (!group) {
-    throw new SplitInputError("option " + option + " has no group " + groupName);
+    throw inputError("option " + option + " has no group " + groupName);
   }
-  if (planData.sourceSha256 !== sha256(headText(root, config.file))) {
-    throw new SplitInputError("the plan is stale: its sourceSha256 differs from " + config.file + " at HEAD. Run split:census and split:plan again.");
+  let headBlob;
+  try {
+    headBlob = headText(root, config.file);
+  } catch (error) {
+    throw withPrefix(error);
+  }
+  if (planData.sourceSha256 !== sha256(headBlob)) {
+    throw inputError("the plan is stale: its sourceSha256 differs from " + config.file + " at HEAD. Run split:census and split:plan again.");
   }
   if (git(root, "status", "--porcelain") !== "") {
-    throw new SplitInputError("the working tree is not clean. Commit or stash the changes first.");
+    throw inputError("the working tree is not clean. Commit or stash the changes first.");
   }
   const sharedEntries = optionPlan.shared.filter((entry) => entry.groups.includes(groupName));
   for (const target of [group.target, ...sharedEntries.map((entry) => entry.target)]) {
@@ -230,7 +289,13 @@ export function step(root, config, options) {
   }
 
   // Dry run in memory. A refusal here leaves every file as it is.
-  const { sourceFile, cls } = openSource(root, config);
+  let opened;
+  try {
+    opened = openSource(root, config);
+  } catch (error) {
+    throw withPrefix(error);
+  }
+  const { sourceFile, cls } = opened;
   rewrite(sourceFile, cls, config, group);
   const rewritten = sourceFile.getFullText();
   const files = new Map();
@@ -247,7 +312,7 @@ export function step(root, config, options) {
   for (const name of own.names) if (name !== group.object) movedTop[name] = group.target;
   for (const target of files.keys()) {
     if (existsSync(path.join(root, target))) {
-      throw new SplitInputError(target + ": already exists");
+      throw inputError(target + ": already exists");
     }
   }
   const moved = sourceFile.getFullText();
@@ -265,34 +330,56 @@ export function step(root, config, options) {
   const rewriteMessage = fillMessage(config.commitMessages.rewrite, values);
   const moveMessage = fillMessage(config.commitMessages.move, values);
 
-  // Commit R.
-  writeFileSync(path.join(root, config.file), rewritten);
-  git(root, "add", "--", config.file);
-  git(root, "commit", "-q", "-m", rewriteMessage);
-  const rewriteSha = git(root, "rev-parse", "HEAD");
-
-  // Commit P.
-  writeFileSync(path.join(root, config.file), moved);
-  for (const [target, text] of files) {
-    mkdirSync(path.dirname(path.join(root, target)), { recursive: true });
-    writeFileSync(path.join(root, target), text);
-  }
-  mkdirSync(path.join(root, config.stepsDir), { recursive: true });
-  writeFileSync(path.join(root, spec), JSON.stringify(specData, null, 2) + "\n");
+  const startHead = git(root, "rev-parse", "HEAD");
+  const hadSizeBaseline = existsSync(path.join(root, SIZE_BASELINE));
+  const createdFiles = [];
+  const createdDirs = [];
   try {
-    execFileSync(process.execPath, [path.join(root, config.sizeScript), "baseline", "--base", base], {
-      cwd: root,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    // Commit R.
+    writeFileSync(path.join(root, config.file), rewritten);
+    git(root, "add", "--", config.file);
+    git(root, "commit", "-q", "-m", rewriteMessage);
+    const rewriteSha = git(root, "rev-parse", "HEAD");
+
+    // Commit P.
+    writeFileSync(path.join(root, config.file), moved);
+    for (const [target, text] of files) {
+      ensureDir(root, path.posix.dirname(target), createdDirs);
+      const targetPath = path.join(root, target);
+      createdFiles.push(targetPath);
+      writeFileSync(targetPath, text);
+    }
+    ensureDir(root, path.posix.dirname(spec), createdDirs);
+    const specPath = path.join(root, spec);
+    createdFiles.push(specPath);
+    writeFileSync(specPath, JSON.stringify(specData, null, 2) + "\n");
+    try {
+      execFileSync(process.execPath, [path.join(root, config.sizeScript), "baseline", "--base", base], {
+        cwd: root,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+    } catch (error) {
+      const reason = String(error.stderr || error.stdout || error.message).trim();
+      throw new Error("the size baseline failed after commit R: " + reason);
+    }
+    git(root, "add", "--", config.file, ...files.keys(), spec, SIZE_BASELINE);
+    git(root, "commit", "-q", "-m", moveMessage);
+    const moveSha = git(root, "rev-parse", "HEAD");
+    return { spec, commits: [rewriteSha, moveSha] };
   } catch (error) {
-    const reason = String(error.stderr || error.stdout || error.message).trim();
-    throw new Error("the size baseline failed after commit R: " + reason);
+    git(root, "reset", "--hard", "-q", startHead);
+    if (!hadSizeBaseline) createdFiles.push(path.join(root, SIZE_BASELINE));
+    for (const file of createdFiles) rmSync(file, { force: true });
+    for (const dir of createdDirs.slice().reverse()) {
+      try {
+        rmdirSync(dir);
+      } catch {
+        // Keep the directory if it is not empty.
+      }
+    }
+    throw withPrefix(error);
   }
-  git(root, "add", "--", config.file, ...files.keys(), spec, SIZE_BASELINE);
-  git(root, "commit", "-q", "-m", moveMessage);
-  const moveSha = git(root, "rev-parse", "HEAD");
-  return { spec, commits: [rewriteSha, moveSha] };
 }
 
 export function parseArgs(argv) {
@@ -302,25 +389,29 @@ export function parseArgs(argv) {
     const arg = argv[i];
     if (arg === "--issue" || arg === "--base") {
       const value = argv[i + 1];
-      if (value === undefined) throw new SplitInputError(arg + " needs a value. " + USAGE);
+      if (value === undefined) throw inputError(arg + " needs a value. " + USAGE);
       flags[arg.slice(2)] = value;
       i += 1;
     } else if (arg.startsWith("-")) {
-      throw new SplitInputError("unknown flag " + arg + ". " + USAGE);
+      throw inputError("unknown flag " + arg + ". " + USAGE);
     } else {
       positional.push(arg);
     }
   }
-  if (positional.length !== 2) throw new SplitInputError(USAGE);
+  if (positional.length !== 2) throw inputError(USAGE);
   return { option: positional[0], group: positional[1], issue: flags.issue, base: flags.base };
 }
 
 if (isMain(import.meta.url)) {
   await runMain(() => {
-    const root = process.cwd();
-    const config = loadConfig(root);
-    const result = step(root, config, parseArgs(process.argv.slice(2)));
-    process.stdout.write(result.spec + "\n" + result.commits.map((sha) => sha.slice(0, 7)).join(" ") + "\n");
-    return 0;
+    try {
+      const root = process.cwd();
+      const config = loadConfig(root);
+      const result = step(root, config, parseArgs(process.argv.slice(2)));
+      process.stdout.write(result.spec + "\n" + result.commits.map((sha) => sha.slice(0, 7)).join(" ") + "\n");
+      return 0;
+    } catch (error) {
+      throw withPrefix(error);
+    }
   });
 }

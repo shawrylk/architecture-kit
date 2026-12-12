@@ -932,3 +932,156 @@ test("P5e a side-effect import of the file stays where it is after a step", (t) 
   assert.equal(result.status, 0);
   typecheck(root);
 });
+
+test("P10 a failure after commit R rolls back to the start HEAD and deletes only the files the step created", (t) => {
+  // Case 1: failure before git add (size baseline fails on an unknown base ref).
+  const root = fixtureRepo(t);
+  writePlan(root);
+  const startHead = git(root, "rev-parse", "HEAD");
+  const keepIgnored = path.join(root, ".split/keep.txt");
+  writeFileSync(keepIgnored, "keep\n");
+
+  const badBase = runStep(root, ["T", "drawing-strokes-a", "--issue", "1", "--base", "no-such-ref"]);
+  assert.notEqual(badBase.status, 0);
+  assert.equal(git(root, "rev-parse", "HEAD"), startHead);
+  assert.equal(git(root, "status", "--porcelain"), "");
+  assert.ok(!existsSync(path.join(root, "server/storage/drawing-strokes-a.ts")));
+  assert.ok(!existsSync(path.join(root, "server/storage/shared/with-page-guard.ts")));
+  assert.ok(!existsSync(path.join(root, "split-steps/0001-drawing-strokes-a.json")));
+  assert.equal(readFileSync(keepIgnored, "utf8"), "keep\n");
+
+  // Case 2: failure after git add (a pre-commit hook rejects commit P).
+  if (process.platform !== "win32") {
+    const hook = path.join(root, ".git/hooks/pre-commit");
+    writeFileSync(
+      hook,
+      [
+        "#!/bin/sh",
+        'if git diff --cached --name-only | grep -q "^split-steps/"; then',
+        '  echo "reject commit P" >&2',
+        "  exit 1",
+        "fi",
+        "exit 0",
+        "",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+    const rejected = runStep(root, ["T", "drawing-strokes-a", "--issue", "1", "--base", "main"]);
+    assert.notEqual(rejected.status, 0);
+    assert.equal(git(root, "rev-parse", "HEAD"), startHead);
+    assert.equal(git(root, "status", "--porcelain"), "");
+    assert.ok(!existsSync(path.join(root, "server/storage/drawing-strokes-a.ts")));
+    assert.ok(!existsSync(path.join(root, "server/storage/shared/with-page-guard.ts")));
+    assert.ok(!existsSync(path.join(root, "split-steps/0001-drawing-strokes-a.json")));
+    assert.equal(readFileSync(keepIgnored, "utf8"), "keep\n");
+  }
+});
+
+test("P11 every step failure starts with a check prefix on its first output line", (t) => {
+  const witness = /^[\w:.-]+: \S/;
+  const assertWitness = (run, label) => {
+    assert.notEqual(run.status, 0, label + " exited 0");
+    const lines = run.stderr.split("\n").filter(Boolean);
+    assert.ok(lines.length > 0, label + " printed no error");
+    assert.match(lines[0], witness, label + ": " + lines[0]);
+    for (const line of lines) assert.match(line, witness, label + ": " + line);
+  };
+
+  const root = fixtureRepo(t);
+  writePlan(root);
+
+  assertWitness(runStep(root, ["T", "no-such-group", "--issue", "1", "--base", "main"]), "unknown group");
+  assertWitness(runStep(root, ["X", "drawing-strokes-a", "--issue", "1", "--base", "main"]), "unknown option");
+  assertWitness(runStep(root, ["T", "drawing-strokes-a", "--base", "main"]), "missing issue");
+  assertWitness(runStep(root, ["T", "drawing-strokes-a", "--issue", "1"]), "missing base");
+
+  // Refused method (uses this).
+  const planFile = path.join(root, ".split/split-plan.json");
+  const originalPlan = readFileSync(planFile, "utf8");
+  const badPlan = JSON.parse(originalPlan);
+  badPlan.options.T.groups.find((group) => group.name === "drawing-strokes-b").methods.push("getStrokeLabel");
+  writeFileSync(planFile, JSON.stringify(badPlan, null, 2));
+  assertWitness(runStep(root, ["T", "drawing-strokes-b", "--issue", "1", "--base", "main"]), "refused method");
+  writeFileSync(planFile, originalPlan);
+
+  // Dirty working tree.
+  const file = path.join(root, "server/storage.ts");
+  appendFileSync(file, "\n// dirty\n");
+  assertWitness(runStep(root, ["T", "drawing-strokes-a", "--issue", "1", "--base", "main"]), "dirty tree");
+
+  // Stale plan.
+  git(root, "commit", "-q", "-am", "make plan stale");
+  assertWitness(runStep(root, ["T", "drawing-strokes-a", "--issue", "1", "--base", "main"]), "stale plan");
+});
+
+test("P12 a declaration-level type-only import stays type-only in the target file", (t) => {
+  const root = fixtureRepo(t);
+  git(root, "checkout", "-q", "main");
+  const file = path.join(root, "server/storage.ts");
+  const before = readFileSync(file, "utf8");
+  const updated = before
+    .replace('import { eq } from "./conditions";\n', 'import { eq } from "./conditions";\nimport type { Condition } from "./conditions";\n')
+    .replace(
+      "return db.remove(drawingComments, eq(drawingComments.id, id));",
+      "const where: Condition = eq(drawingComments.id, id);\n    return db.remove(drawingComments, where);",
+    );
+  assert.notEqual(updated, before);
+  writeFileSync(file, updated);
+  execFileSync(process.execPath, ["script/size-ratchet.mjs", "baseline", "--base", "main"], { cwd: root, stdio: "pipe" });
+  git(root, "add", "-A");
+  git(root, "commit", "-q", "--amend", "--no-edit");
+  git(root, "checkout", "-q", "-B", "step", "main");
+
+  writePlan(root);
+  const run = runStep(root, ["T", "drawing-comments", "--issue", "1", "--base", "main"]);
+  assert.equal(run.status, 0, run.stderr);
+
+  const target = readFileSync(path.join(root, "server/storage/drawing-comments.ts"), "utf8");
+  assert.match(target, /^import type \{ Condition \} from "\.\.\/conditions";$/m);
+  assert.match(target, /^import \{ eq \} from "\.\.\/conditions";$/m);
+  assert.ok(!/import \{[^}]*\btype Condition\b/.test(target), "target must not downgrade import type to inline type");
+  const source = readFileSync(file, "utf8");
+  assert.ok(!source.includes("Condition"), "unused type-only import should leave the source file");
+  const verified = runVerify(root);
+  assert.deepEqual(verified.failures, []);
+  assert.equal(verified.status, 0);
+  typecheck(root);
+});
+
+test("P13 unused default and namespace imports are removed from the source file after a step", (t) => {
+  const root = fixtureRepo(t);
+  git(root, "checkout", "-q", "main");
+  writeRepoFile(root, "server/default-helper.ts", "export default function cleanBody(body: string): string {\n  return body.trim();\n}\n");
+  writeRepoFile(root, "server/ns-helper.ts", "export function isPositiveId(id: number): boolean {\n  return id > 0;\n}\n");
+  const file = path.join(root, "server/storage.ts");
+  const before = readFileSync(file, "utf8");
+  const updated = before
+    .replace(
+      'import { eq } from "./conditions";\n',
+      'import { eq } from "./conditions";\nimport cleanBody from "./default-helper";\nimport * as nsHelper from "./ns-helper";\n',
+    )
+    .replace("const body = input.body.trim();", "const body = cleanBody(input.body);")
+    .replace("if (id <= 0) {\n      return 0;\n    }\n    return db.remove(drawingComments", "if (!nsHelper.isPositiveId(id)) {\n      return 0;\n    }\n    return db.remove(drawingComments");
+  assert.ok(updated.includes("cleanBody(input.body)"));
+  assert.ok(updated.includes("nsHelper.isPositiveId(id)"));
+  writeFileSync(file, updated);
+  execFileSync(process.execPath, ["script/size-ratchet.mjs", "baseline", "--base", "main"], { cwd: root, stdio: "pipe" });
+  git(root, "add", "-A");
+  git(root, "commit", "-q", "--amend", "--no-edit");
+  git(root, "checkout", "-q", "-B", "step", "main");
+
+  writePlan(root);
+  const run = runStep(root, ["T", "drawing-comments", "--issue", "1", "--base", "main"]);
+  assert.equal(run.status, 0, run.stderr);
+
+  const source = readFileSync(file, "utf8");
+  assert.ok(!source.includes("default-helper"), "default import stayed in source file:\n" + source);
+  assert.ok(!source.includes("ns-helper"), "namespace import stayed in source file:\n" + source);
+  const target = readFileSync(path.join(root, "server/storage/drawing-comments.ts"), "utf8");
+  assert.match(target, /^import cleanBody from "\.\.\/default-helper";$/m);
+  assert.match(target, /^import \* as nsHelper from "\.\.\/ns-helper";$/m);
+  const verified = runVerify(root);
+  assert.deepEqual(verified.failures, []);
+  assert.equal(verified.status, 0);
+  typecheck(root);
+});
