@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -14,6 +14,15 @@ const tmp = (t) => {
   return dir;
 };
 const quiet = (lines) => (line) => lines.push(line);
+// Copies a folder file by file. V9 and V9b use it for a target path with a non-ASCII name,
+// where the recursive cpSync is the suspect on Windows.
+const copyTree = (from, to) => {
+  mkdirSync(to, { recursive: true });
+  for (const item of readdirSync(from, { withFileTypes: true })) {
+    if (item.isDirectory()) copyTree(path.join(from, item.name), path.join(to, item.name));
+    else copyFileSync(path.join(from, item.name), path.join(to, item.name));
+  }
+};
 const write = (root, rel, text) => {
   mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
   writeFileSync(path.join(root, rel), text);
@@ -133,9 +142,10 @@ test("V9 a templates folder with a space and a non-ASCII name works", (t) => {
   const cwd = tmp(t);
   const holder = tmp(t);
   const templatesDir = path.join(holder, "kit dé", "vendor");
-  cpSync(fileURLToPath(new URL("../../templates/vendor", import.meta.url)), templatesDir, { recursive: true });
-  assert.equal(runVendor(["size"], { cwd, version: "1.0.0", templatesDir, say: quiet([]) }), 0);
-  assert.equal(runVendor(["size", "--check"], { cwd, version: "1.0.0", templatesDir, say: quiet([]) }), 0);
+  copyTree(fileURLToPath(new URL("../../templates/vendor", import.meta.url)), templatesDir);
+  const lines = [];
+  assert.equal(runVendor(["size"], { cwd, version: "1.0.0", templatesDir, say: quiet(lines) }), 0, lines.join("\n"));
+  assert.equal(runVendor(["size", "--check"], { cwd, version: "1.0.0", templatesDir, say: quiet(lines) }), 0, lines.join("\n"));
 });
 
 test("V9b the default templates folder works when the kit sits in a path with a space and a non-ASCII name", async (t) => {
@@ -143,11 +153,12 @@ test("V9b the default templates folder works when the kit sits in a path with a 
   const holder = tmp(t);
   const kit = path.join(holder, "kit dé");
   mkdirSync(path.join(kit, "src/cli"), { recursive: true });
-  cpSync(fileURLToPath(new URL("./vendor.mjs", import.meta.url)), path.join(kit, "src/cli/vendor.mjs"));
-  cpSync(fileURLToPath(new URL("../../package.json", import.meta.url)), path.join(kit, "package.json"));
-  cpSync(fileURLToPath(new URL("../../templates/vendor", import.meta.url)), path.join(kit, "templates/vendor"), { recursive: true });
+  copyFileSync(fileURLToPath(new URL("./vendor.mjs", import.meta.url)), path.join(kit, "src/cli/vendor.mjs"));
+  copyFileSync(fileURLToPath(new URL("../../package.json", import.meta.url)), path.join(kit, "package.json"));
+  copyTree(fileURLToPath(new URL("../../templates/vendor", import.meta.url)), path.join(kit, "templates/vendor"));
   const copy = await import(pathToFileURL(path.join(kit, "src/cli/vendor.mjs")).href);
-  assert.equal(copy.runVendor(["size"], { cwd, say: quiet([]) }), 0);
+  const lines = [];
+  assert.equal(copy.runVendor(["size"], { cwd, say: quiet(lines) }), 0, lines.join("\n"));
   assert.ok(existsSync(path.join(cwd, "script/size-ratchet.mjs")));
 });
 
