@@ -10,8 +10,8 @@ const STRING_KEYS = ["file", "className", "targetDir", "defineHelper", "routeGlo
 const STRING_ARRAY_KEYS = ["stop", "schemaModules", "alsoAllowed"];
 
 export class SplitInputError extends Error {
-  constructor(message) {
-    super(message);
+  constructor(message, options) {
+    super(message, options);
     this.name = "SplitInputError";
   }
 }

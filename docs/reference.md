@@ -123,7 +123,7 @@ A repository pins the version in one script. For example:
 
 #### The `split` pack
 
-The `split` pack gives a repository five tools that split one large file in safe steps. Each step moves code and nothing else. Each tool is a vendored script, so the repository needs no kit install. The scripts import `ts-morph` from the repository. Pin `ts-morph` to `28.0.0` in the repository.
+The `split` pack gives a repository four commands and one helper that split one large file in safe steps. Each step moves code and nothing else. Each tool is a vendored script, so the repository needs no kit install. The scripts import `ts-morph` from the repository. Pin `ts-morph` to `28.0.0` in the repository.
 
 ```bash
 qc vendor split
@@ -136,9 +136,9 @@ The command writes these files:
 
 It does not write `split.config.json`. The repository owns that file.
 
-The five commands:
+The four commands and the helper:
 
-| Command | What it does |
+| Command or helper | What it does |
 |---|---|
 | `node script/split/census.mjs` | Reads the configured file. Records, for each method, its line span, its tables, its `this` members, its helpers and the reason for a refusal. Writes `.split/split-census.json`. |
 | `node script/split/plan.mjs` | Reads the census. Offers option T (group by table) and option R (group by route). Shows the size of each group and the groups that a stop name blocks. Writes `.split/split-plan.json`. It changes no source file. |

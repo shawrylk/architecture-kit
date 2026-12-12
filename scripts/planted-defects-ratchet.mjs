@@ -52,8 +52,15 @@ export function ratchet({ base, cwd = process.cwd(), say = console.log }) {
     say("planted-defects-ratchet: no list at the merge base. The ids at HEAD: " + (headIds.join(", ") || "none"));
     return { exitCode: 0, missing: [] };
   }
-  const missing = baseIds.filter((id) => !headIds.includes(id));
-  for (const id of missing) say("FAIL missing: " + id + " is in the list at the merge base and not at HEAD");
+  const headCounts = new Map();
+  for (const id of headIds) headCounts.set(id, (headCounts.get(id) ?? 0) + 1);
+  const missing = [];
+  for (const id of baseIds) {
+    const count = headCounts.get(id) ?? 0;
+    if (count > 0) headCounts.set(id, count - 1);
+    else missing.push(id);
+  }
+  for (const id of missing) say("planted-defects-ratchet: FAIL missing: " + id + " is in the list at the merge base and not at HEAD");
   if (missing.length > 0) return { exitCode: 1, missing };
   say("planted-defects-ratchet: ok, " + headIds.length + " ids at HEAD, " + baseIds.length + " at the merge base");
   return { exitCode: 0, missing };

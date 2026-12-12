@@ -103,5 +103,12 @@
       "file": "server/storage/earlier.ts",
       "text": "export const earlierMethods = {\n  async getDrawingStroke() {\n    return undefined;\n  },\n};\n"
     }
+  },
+  {
+    "id": "D15",
+    "file": "server/storage.ts",
+    "old": "export const storage = new AppStorage();",
+    "new": "const duplicateMethods = {\n  async getDrawingStroke() {\n    return undefined;\n  },\n};\n\nexport const storage = new AppStorage();",
+    "expect": "C1"
   }
 ]

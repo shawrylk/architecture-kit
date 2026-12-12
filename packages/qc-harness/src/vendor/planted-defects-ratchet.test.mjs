@@ -139,3 +139,49 @@ test("K8 a list that is gone at HEAD fails and names each id", (t) => {
   assert.match(result.stdout, /missing: D1/);
   assert.match(result.stdout, /missing: D2/);
 });
+
+test("K9 a duplicate id at the merge base is counted by multiplicity", (t) => {
+  const root = repo(t);
+  put(root, LIST, listText("D1", "D1", "D2"));
+  commit(root, "base");
+  git(root, "checkout", "-q", "-b", "feature");
+
+  // Removing one copy of a duplicate id fails.
+  put(root, LIST, listText("D1", "D2"));
+  commit(root, "drop one copy");
+  const dropped = run(root, ["--base", "main"]);
+  assert.equal(dropped.status, 1, dropped.stdout);
+  assert.match(dropped.stdout, /missing: D1/);
+
+  // Keeping both copies passes.
+  put(root, LIST, listText("D1", "D1", "D2"));
+  commit(root, "restore second copy");
+  const kept = run(root, ["--base", "main"]);
+  assert.equal(kept.status, 0, kept.stdout);
+});
+
+test("K10 each ratchet failure line uses the witness form <check>: <message>", (t) => {
+  const root = repo(t);
+  put(root, LIST, listText("D1", "D2"));
+  commit(root, "base");
+  git(root, "checkout", "-q", "-b", "feature");
+  put(root, LIST, listText("D1"));
+  commit(root);
+  const result = run(root, ["--base", "main"]);
+  assert.equal(result.status, 1);
+  const lines = result.stdout.split("\n").filter(Boolean);
+  assert.ok(lines.length > 0);
+  for (const line of lines) {
+    assert.match(line, /^planted-defects-ratchet: FAIL missing: D2\b/, line);
+  }
+});
+
+test("K11 a bare --base with no value exits 2 and prints the usage", (t) => {
+  const root = repo(t);
+  put(root, LIST, listText("D1"));
+  commit(root, "base");
+  const result = run(root, ["--base"]);
+  assert.equal(result.status, 2);
+  assert.match(result.stdout, /--base needs a ref/);
+  assert.match(result.stdout, /usage: node planted-defects-ratchet\.mjs --base <ref>/);
+});

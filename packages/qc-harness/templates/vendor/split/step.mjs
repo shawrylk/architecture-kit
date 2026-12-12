@@ -37,9 +37,10 @@ function inputError(message) {
   return new SplitInputError(prefixLines(message));
 }
 
-function withPrefix(error) {
+export function withPrefix(error) {
   const message = prefixLines(error instanceof Error ? error.message : String(error));
-  return error instanceof SplitInputError ? new SplitInputError(message) : new Error(message);
+  const options = { cause: error };
+  return error instanceof SplitInputError ? new SplitInputError(message, options) : new Error(message, options);
 }
 
 function ensureDir(root, relDir, createdDirs) {
@@ -330,6 +331,7 @@ export function step(root, config, options) {
   const rewriteMessage = fillMessage(config.commitMessages.rewrite, values);
   const moveMessage = fillMessage(config.commitMessages.move, values);
 
+  const reset = options?.reset ?? ((dir, head) => git(dir, "reset", "--hard", "-q", head));
   const startHead = git(root, "rev-parse", "HEAD");
   const hadSizeBaseline = existsSync(path.join(root, SIZE_BASELINE));
   const createdFiles = [];
@@ -368,17 +370,28 @@ export function step(root, config, options) {
     const moveSha = git(root, "rev-parse", "HEAD");
     return { spec, commits: [rewriteSha, moveSha] };
   } catch (error) {
-    git(root, "reset", "--hard", "-q", startHead);
-    if (!hadSizeBaseline) createdFiles.push(path.join(root, SIZE_BASELINE));
-    for (const file of createdFiles) rmSync(file, { force: true });
-    for (const dir of createdDirs.slice().reverse()) {
-      try {
-        rmdirSync(dir);
-      } catch {
-        // Keep the directory if it is not empty.
+    let resetError = null;
+    try {
+      reset(root, startHead);
+      if (!hadSizeBaseline) createdFiles.push(path.join(root, SIZE_BASELINE));
+      for (const file of createdFiles) rmSync(file, { force: true });
+      for (const dir of createdDirs.slice().reverse()) {
+        try {
+          rmdirSync(dir);
+        } catch {
+          // Keep the directory if it is not empty.
+        }
       }
+    } catch (rollbackError) {
+      resetError = rollbackError;
     }
-    throw withPrefix(error);
+    const reported = withPrefix(error);
+    if (resetError) {
+      reported.resetError = resetError;
+      const detail = resetError instanceof Error ? resetError.message : String(resetError);
+      reported.message += "\n" + prefixLines("rollback failed: " + detail);
+    }
+    throw reported;
   }
 }
 

@@ -882,10 +882,10 @@ test("P8 the base tree reaches node_modules through a link to the root", async (
 
 const PLANTED_DEFECTS = JSON.parse(readFileSync(PLANTED_DEFECTS_FILE, "utf8"));
 
-test("D0 the planted defects are D1 to D14 and each names a check", () => {
+test("D0 the planted defects are D1 to D15 and each names a check", () => {
   assert.deepEqual(
     PLANTED_DEFECTS.map((entry) => entry.id),
-    ["D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8", "D9", "D10", "D11", "D12", "D13", "D14"],
+    ["D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8", "D9", "D10", "D11", "D12", "D13", "D14", "D15"],
   );
   for (const entry of PLANTED_DEFECTS) {
     assert.match(entry.expect, /^C[0-5]$/, entry.id);
@@ -912,6 +912,9 @@ for (const entry of PLANTED_DEFECTS) {
     const result = runVerify(root);
     assert.equal(result.status, 1, entry.id + " passed verify");
     assert.ok(result.failures.some((line) => line.startsWith(entry.expect + " ")), entry.id + ":\n" + result.failures.join("\n"));
+    if (entry.id === "D15") {
+      assert.ok(!result.failures.some((line) => line.startsWith("C0 ")), entry.id + " must not fail C0:\n" + result.failures.join("\n"));
+    }
     assert.equal(worktrees(root).length, 1);
   });
 }
@@ -1359,4 +1362,196 @@ test("V26 a route stem with non-identifier characters such as comments.v2 derive
   assert.deepEqual(verified.failures, []);
   assert.equal(verified.status, 0);
   typecheck(root);
+});
+
+test("V27 a changed or deleted non-json file under stepsDir with no json spec fails C0 with a witness", (t) => {
+  // Put a non-json file under stepsDir on main first.
+  const root = fixtureRepo(t);
+  git(root, "checkout", "-q", "main");
+  writeRepoFile(root, "split-steps/README.md", "# Split steps\n");
+  git(root, "add", "-A");
+  git(root, "commit", "-q", "-m", "add README in stepsDir on main");
+  git(root, "checkout", "-q", "-B", "step", "main");
+
+  // Case 1: modified non-json file under stepsDir with no json spec.
+  writeRepoFile(root, "split-steps/README.md", "# Split steps updated\n");
+  git(root, "add", "-A");
+  git(root, "commit", "-q", "-m", "modify README in stepsDir");
+  const modRes = runVerify(root, { full: false });
+  assert.equal(modRes.status, 1, modRes.failures.join("\n"));
+  assert.ok(
+    modRes.failures.some((line) => line.startsWith("C0 scope: split-steps/README.md (M):") && line.includes("not a step spec")),
+    modRes.failures.join("\n"),
+  );
+
+  // Case 2: deleted non-json file under stepsDir with no json spec.
+  git(root, "checkout", "-q", "-B", "step", "main");
+  rmSync(path.join(root, "split-steps/README.md"));
+  git(root, "add", "-A");
+  git(root, "commit", "-q", "-m", "delete README in stepsDir");
+  const delRes = runVerify(root, { full: false });
+  assert.equal(delRes.status, 1, delRes.failures.join("\n"));
+  assert.ok(
+    delRes.failures.some((line) => line.startsWith("C0 scope: split-steps/README.md (D):") && line.includes("not a step spec")),
+    delRes.failures.join("\n"),
+  );
+});
+
+test("V28 methodsObjectsIn finds keys in satisfies/as objects, .tsx files, and same-file spreads, and ignores external spreads", (t) => {
+  const root = fixtureRepo(t);
+  git(root, "checkout", "-q", "main");
+  writeRepoFile(
+    root,
+    "server/storage/wrapped.ts",
+    [
+      "export const satMethods = {",
+      "  async getDrawingStroke() {",
+      "    return undefined;",
+      "  },",
+      "} satisfies Record<string, unknown>;",
+      "",
+      "export const castMethods = {",
+      "  async getDrawingStroke() {",
+      "    return undefined;",
+      "  },",
+      "} as const;",
+      "",
+      "const basePart = {",
+      "  async getDrawingStroke() {",
+      "    return undefined;",
+      "  },",
+      "};",
+      "",
+      "export const spreadMethods = {",
+      "  ...basePart,",
+      "};",
+      "",
+    ].join("\n"),
+  );
+  writeRepoFile(
+    root,
+    "server/storage/widget.tsx",
+    [
+      "export const marker = <span />;",
+      "export const tsxMethods = {",
+      "  async getDrawingStroke() {",
+      "    return undefined;",
+      "  },",
+      "};",
+      "",
+    ].join("\n"),
+  );
+  execFileSync(process.execPath, ["script/size-ratchet.mjs", "baseline", "--base", "main"], { cwd: root, stdio: "pipe" });
+  git(root, "add", "-A");
+  git(root, "commit", "-q", "-m", "add wrapped, spread, and tsx methods objects on main");
+  git(root, "checkout", "-q", "-B", "step", "main");
+
+  writePlan(root);
+  const run = runStep(root, ["T", "drawing-strokes-a", "--issue", "1", "--base", "main"]);
+  assert.equal(run.status, 0, run.stderr);
+  const res = runVerify(root);
+  assert.equal(res.status, 1, res.failures.join("\n"));
+  for (const name of ["satMethods", "castMethods", "spreadMethods", "tsxMethods"]) {
+    assert.ok(
+      res.failures.some((line) => line.startsWith("C1 member:") && line.includes("getDrawingStroke") && line.includes(name)),
+      "missing C1 failure for " + name + ":\n" + res.failures.join("\n"),
+    );
+  }
+
+  // Spread whose target is not an object literal in the same file is ignored cleanly.
+  const root2 = fixtureRepo(t);
+  git(root2, "checkout", "-q", "main");
+  writeRepoFile(root2, "server/storage/ext-source.ts", "export const extObj = { async getDrawingStroke() { return undefined; } };\n");
+  writeRepoFile(
+    root2,
+    "server/storage/ext-spread.ts",
+    ['import { extObj } from "./ext-source";', "export const extSpreadMethods = { ...extObj };", ""].join("\n"),
+  );
+  execFileSync(process.execPath, ["script/size-ratchet.mjs", "baseline", "--base", "main"], { cwd: root2, stdio: "pipe" });
+  git(root2, "add", "-A");
+  git(root2, "commit", "-q", "-m", "add external spread on main");
+  git(root2, "checkout", "-q", "-B", "step", "main");
+
+  writePlan(root2);
+  const run2 = runStep(root2, ["T", "drawing-strokes-a", "--issue", "1", "--base", "main"]);
+  assert.equal(run2.status, 0, run2.stderr);
+  const res2 = runVerify(root2);
+  assert.deepEqual(res2.failures, []);
+  assert.equal(res2.status, 0);
+});
+
+test("V29 plan throws SplitInputError when two groups map to the same object name", (t) => {
+  const root = fixtureRepo(t);
+  git(root, "checkout", "-q", "main");
+  rmSync(path.join(root, "server/routes/comments.ts"));
+  writeRepoFile(root, "server/routes/comments.v2.ts", [
+    'import { storage } from "../storage";',
+    "export const list = () => storage.listDrawingComments(1, 1);",
+    "",
+  ].join("\n"));
+  writeRepoFile(root, "server/routes/comments-v2.ts", [
+    'import { storage } from "../storage";',
+    "export const del = () => storage.deleteDrawingComment(1);",
+    "",
+  ].join("\n"));
+  git(root, "add", "-A");
+  git(root, "commit", "-q", "-m", "add colliding route group names");
+  git(root, "checkout", "-q", "-B", "step", "main");
+
+  const config = loadConfig(root);
+  const counted = census(root, config);
+  assert.throws(
+    () => plan(root, config, counted),
+    (error) =>
+      error instanceof SplitInputError &&
+      error.message.includes("option R:") &&
+      error.message.includes("commentsV2Methods"),
+  );
+});
+
+test("V30 step rollback keeps the original failure and attaches resetError when git reset fails", (t) => {
+  const root = fixtureRepo(t);
+  writePlan(root);
+  const config = loadConfig(root);
+  const resetFailure = new Error("git reset --hard failed: index locked");
+  let caught;
+  try {
+    step(root, config, {
+      option: "T",
+      group: "drawing-strokes-a",
+      issue: "1",
+      base: "no-such-ref",
+      reset: () => {
+        throw resetFailure;
+      },
+    });
+  } catch (error) {
+    caught = error;
+  }
+  assert.ok(caught instanceof Error, "expected step to throw");
+  const lines = caught.message.split("\n");
+  assert.match(lines[0], /^split:step: the size baseline failed after commit R:/);
+  assert.equal(caught.resetError, resetFailure);
+  assert.ok(
+    lines.some((line) => line.startsWith("split:step: ") && line.includes("index locked")),
+    caught.message,
+  );
+  assert.ok(caught.cause instanceof Error, "expected original error as cause");
+});
+
+test("V31 step withPrefix keeps the original error as cause", async () => {
+  const { withPrefix } = await import("../../templates/vendor/split/step.mjs");
+  assert.equal(typeof withPrefix, "function");
+
+  const plain = new Error("boom");
+  const wrappedPlain = withPrefix(plain);
+  assert.ok(wrappedPlain instanceof Error);
+  assert.equal(wrappedPlain.message, "split:step: boom");
+  assert.equal(wrappedPlain.cause, plain);
+
+  const input = new SplitInputError("bad input");
+  const wrappedInput = withPrefix(input);
+  assert.ok(wrappedInput instanceof SplitInputError);
+  assert.equal(wrappedInput.message, "split:step: bad input");
+  assert.equal(wrappedInput.cause, input);
 });

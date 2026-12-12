@@ -159,6 +159,38 @@ function propertyKeyName(property) {
   return memberName(property);
 }
 
+function unwrapExpression(expr) {
+  let current = expr;
+  while (current && (Node.isParenthesizedExpression(current) || Node.isAsExpression(current) || Node.isSatisfiesExpression(current))) {
+    current = current.getExpression();
+  }
+  return current;
+}
+
+function unwrapObjectLiteral(expr) {
+  const current = unwrapExpression(expr);
+  return current && Node.isObjectLiteralExpression(current) ? current : undefined;
+}
+
+function collectKeys(literal, literalsByName, keys, visited = new Set()) {
+  if (visited.has(literal)) return;
+  visited.add(literal);
+  for (const property of literal.getProperties()) {
+    if (Node.isSpreadAssignment(property)) {
+      const target = unwrapExpression(property.getExpression());
+      if (target && Node.isObjectLiteralExpression(target)) {
+        collectKeys(target, literalsByName, keys, visited);
+      } else if (target && Node.isIdentifier(target) && literalsByName.has(target.getText())) {
+        collectKeys(literalsByName.get(target.getText()), literalsByName, keys, visited);
+      }
+      // Ignore a spread whose target is not an object literal in the same file.
+      continue;
+    }
+    const key = propertyKeyName(property);
+    if (key !== undefined) keys.add(key);
+  }
+}
+
 function walkTsFiles(root, relativeDir, found) {
   const dir = path.join(root, relativeDir);
   if (!existsSync(dir)) return;
@@ -166,14 +198,14 @@ function walkTsFiles(root, relativeDir, found) {
     const relative = relativeDir === "" ? entry.name : relativeDir + "/" + entry.name;
     if (entry.isDirectory()) {
       if (entry.name !== "node_modules" && entry.name !== ".git") walkTsFiles(root, relative, found);
-    } else if (entry.isFile() && entry.name.endsWith(".ts")) {
+    } else if (entry.isFile() && (entry.name.endsWith(".ts") || entry.name.endsWith(".tsx"))) {
       found.push(relative);
     }
   }
 }
 
 // Finds every methods object in file or targetDir: any object literal passed to defineStorageMethods,
-// named in spec.objects, or named *Methods at the top level of file or a .ts file under targetDir.
+// named in spec.objects, or named *Methods at the top level of file or a .ts or .tsx file under targetDir.
 function methodsObjectsIn(root, newTree, config, spec) {
   const defineRe = new RegExp("^" + DEFINE_CALL + "\\(" + escapeRegExp(config.className) + ", (\\w+)\\);$");
   const definedLocals = new Set();
@@ -187,9 +219,10 @@ function methodsObjectsIn(root, newTree, config, spec) {
   for (const local of definedLocals) {
     const entry = imports.get(local);
     if (entry && entry.spec.startsWith(".")) {
-      const targetFile = path.posix.join(fileDir, entry.spec) + ".ts";
+      const base = path.posix.join(fileDir, entry.spec).replace(/\.tsx?$/, "");
       const exportName = entry.kind === "named" ? entry.imported : local;
-      registered.add(targetFile + ":" + exportName);
+      registered.add(base + ".ts:" + exportName);
+      registered.add(base + ".tsx:" + exportName);
     } else {
       registered.add(config.file + ":" + local);
     }
@@ -212,20 +245,19 @@ function methodsObjectsIn(root, newTree, config, spec) {
       if (!extraProject) extraProject = new Project({ skipAddingFilesFromTsConfig: true });
       sourceFile = extraProject.addSourceFileAtPath(abs);
     }
+    const literalsByName = new Map();
     for (const statement of sourceFile.getStatements()) {
       if (!Node.isVariableStatement(statement)) continue;
       for (const decl of statement.getDeclarations()) {
-        const literal = decl.getInitializerIfKind(ts.SyntaxKind.ObjectLiteralExpression);
-        if (!literal) continue;
-        const name = decl.getName();
-        if (!registered.has(file + ":" + name) && !name.endsWith("Methods")) continue;
-        const keys = new Set();
-        for (const property of literal.getProperties()) {
-          const key = propertyKeyName(property);
-          if (key !== undefined) keys.add(key);
-        }
-        objects.push({ file, object: name, keys });
+        const literal = unwrapObjectLiteral(decl.getInitializer());
+        if (literal) literalsByName.set(decl.getName(), literal);
       }
+    }
+    for (const [name, literal] of literalsByName) {
+      if (!registered.has(file + ":" + name) && !name.endsWith("Methods")) continue;
+      const keys = new Set();
+      collectKeys(literal, literalsByName, keys);
+      objects.push({ file, object: name, keys });
     }
   }
   return objects;
@@ -529,6 +561,7 @@ export function withBaseTree(root, mergeBase, fn, hooks = {}) {
     let cleanupError = null;
     try {
       // Unlink the junction first. On Windows, a remove or an rm that meets it can delete the files of the real node_modules.
+      // If unlink throws, skip worktree remove and rmSync so they cannot follow the link into the real node_modules.
       if (linked && lstatSync(link, { throwIfNoEntry: false })?.isSymbolicLink()) unlink(link);
       if (added) {
         try {
@@ -576,10 +609,10 @@ function runChecks(root, config, options) {
   // The rows of the stepsDir table. Only *.json files under stepsDir are step specs.
   const inSteps = changes.filter(([, file]) => file.startsWith(config.stepsDir + "/"));
   const specChanges = inSteps.filter(([, file]) => file.endsWith(".json"));
-  const addedNonSpecs = inSteps.filter(([status, file]) => !file.endsWith(".json") && status === "A");
+  const nonSpecs = inSteps.filter(([, file]) => !file.endsWith(".json"));
   if (specChanges.length === 0) {
-    if (addedNonSpecs.length > 0) {
-      for (const [status, file] of addedNonSpecs) fail("C0 scope", file + " (" + status + "): not a step spec");
+    if (nonSpecs.length > 0) {
+      for (const [status, file] of nonSpecs) fail("C0 scope", file + " (" + status + "): not a step spec");
       return { exitCode: 1, failures };
     }
     return { exitCode: 0, failures, notes: ["split:verify: no new step spec"] };
