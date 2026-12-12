@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Node, Project, ts } from "ts-morph";
@@ -401,19 +401,23 @@ function checkUnits(baseTree, newTree, config, spec, fail) {
 // Checks out the merge base into a temporary worktree, links node_modules to the root, and runs fn on it.
 function withBaseTree(root, mergeBase, fn) {
   const dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), "split-verify-base-")));
+  const link = path.join(dir, "node_modules");
   let added = false;
+  let linked = false;
   try {
     git(root, "worktree", "add", "--detach", "--quiet", dir, mergeBase);
     added = true;
-    const link = path.join(dir, "node_modules");
     if (existsSync(link)) {
       throw new SplitInputError("the merge base holds node_modules. A base tree must reach packages through the link");
     }
     const target = path.join(root, "node_modules");
     if (!existsSync(target)) throw new SplitInputError("node_modules: not found in " + root + ". Install the packages first");
     symlinkSync(target, link, "junction");
+    linked = true;
     return fn(dir);
   } finally {
+    // Unlink the junction first. On Windows, a remove or an rm that meets it can delete the files of the real node_modules.
+    if (linked && lstatSync(link, { throwIfNoEntry: false })?.isSymbolicLink()) unlinkSync(link);
     if (added) {
       try {
         git(root, "worktree", "remove", "--force", dir);

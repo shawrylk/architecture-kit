@@ -832,6 +832,30 @@ test("P6c a failing verify removes its base worktree", (t) => {
   assert.deepEqual(worktrees(root), ["worktree " + root]);
 });
 
+test("P6d verify unlinks node_modules before it removes the base worktree", { skip: process.platform === "win32" && "the git wrapper is a shell script" }, (t) => {
+  // On Windows, a remove that meets the junction can delete the files of the real node_modules. So the link goes first.
+  const root = correctStep(t);
+  const bin = realpathSync(mkdtempSync(path.join(os.tmpdir(), "split-git-wrap-")));
+  t.after(() => rmSync(bin, { recursive: true, force: true }));
+  const realGit = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+  const log = path.join(bin, "remove.log");
+  writeFileSync(path.join(bin, "git"), [
+    "#!/bin/sh",
+    'if [ "$1" = worktree ] && [ "$2" = remove ]; then',
+    '  for last; do :; done',
+    '  if [ -e "$last/node_modules" ] || [ -L "$last/node_modules" ]; then echo linked >> ' + JSON.stringify(log) + "; else echo unlinked >> " + JSON.stringify(log) + "; fi",
+    "fi",
+    "exec " + JSON.stringify(realGit) + ' "$@"',
+    "",
+  ].join("\n"), { mode: 0o755 });
+  const env = { ...process.env, SPLIT_FULL_TESTS: "1", PATH: bin + path.delimiter + process.env.PATH };
+  const run = spawnSync(process.execPath, ["script/split/verify.mjs", "--base", "main"], { cwd: root, encoding: "utf8", env });
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(readFileSync(log, "utf8"), "unlinked\n");
+  assert.equal(worktrees(root).length, 1);
+  assert.ok(existsSync(path.join(root, "node_modules", "ts-morph")));
+});
+
 test("P8 the base tree reaches node_modules through a link to the root", async (t) => {
   const { verify } = await import("../../templates/vendor/split/verify.mjs");
   const root = correctStep(t);
