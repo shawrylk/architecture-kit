@@ -86,6 +86,41 @@ The CLI installs them through npm; the first run needs access to GitHub. The pin
 
 `qc stack` installs the pinned `qc-screens` package alongside `qc-stack` for stack authentication.
 
+### Vendor a check into a repository
+
+Vendoring copies a check from the kit into a repository that does not install the kit.
+An edit to a vendored file fails `kit:drift`, because `--check` proves the copy is byte-equal to the kit. A change to the `kit:drift` script itself shows in the diff.
+
+```bash
+qc vendor <pack...> [--check]
+```
+
+Without `--check`, the command writes each file of the pack to its target path in the current folder.
+Each written file starts with a stamp line, then a line feed, then the template bytes:
+
+```text
+// Vendored from architecture-harness <version> (<template path>). Do not edit. Check with: pnpm kit:drift
+```
+
+The command refuses to overwrite a file at a target path that has no stamp. It exits 1 and names the path.
+
+With `--check`, the command compares each file of the named packs and of each pack that the repository already has with the template of this kit version. It exits 1 when a file differs or is missing.
+It also exits 1 when two stamps carry different versions, and prints `qc vendor: version mismatch` with each path and its version.
+
+One kit version holds for all packs. `qc vendor <pack>` also vendors again each pack that the repository already has, at the same version.
+
+A manifest entry that sets `"repoOwned": true` is not written and not checked. The repository owns that file, for example `split.config.json`. An entry whose target ends in `.json` must set it, because a `//` stamp makes JSON invalid.
+
+On Windows checkouts with `core.autocrlf`, vendored files need `script/*.mjs -text` in `.gitattributes`. Without it, Git changes the line endings and `--check` reports drift.
+
+Exit codes: 0 pass, 1 drift or refusal, 2 bad input (no pack, unknown pack, manifest error).
+
+A repository pins the version in one script. For example:
+
+```json
+"kit:drift": "pnpm dlx --package=architecture-harness@0.35.0 qc vendor --check size"
+```
+
 ## Tutorial
 
 ### 1. Set up a repository

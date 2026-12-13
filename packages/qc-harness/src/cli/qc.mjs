@@ -70,6 +70,7 @@ const USAGE = `qc — architecture gates
   qc stack up|down|status [names...] [--timeout <milliseconds>]
                            run repository plugins from ~/.qc/stacks.json
   qc plan-check <plan.md>  each task names files, a test step and a commit step, within the tool-call budget
+  qc vendor <pack...> [--check]  copy a check into this repository with a stamp; --check compares bytes with this kit version
   qc plan new <issue> <topic> | check <file> | status <file> | approve <file> --by <name> | done <file> <N>
   qc plan revalidate <file> <ref> --fits <N> | --adds "<title>" --files <a,b> | --new-plan | --out "<reason>"
                            write, check, resume, revalidate, approve and tick a plan in docs/plans/
@@ -186,6 +187,11 @@ async function main() {
   if (command === "gate-slot") {
     const { runGateSlot } = await import("./gate-slot.mjs");
     process.exit(await runGateSlot(rest));
+  }
+  // The command reads no configuration, so a broken qc.config.json cannot stop the drift check.
+  if (command === "vendor") {
+    const { runVendor } = await import("./vendor.mjs");
+    process.exit(runVendor(rest));
   }
   if (command === "fleet") {
     const { runFleet } = await import("./fleet.mjs");
