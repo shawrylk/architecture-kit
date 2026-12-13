@@ -27,7 +27,7 @@ const posix = (...parts) => path.posix.join(...parts);
 
 function prefixLines(message) {
   return String(message)
-    .split("\n")
+    .split(/\r?\n/)
     .filter((line) => line.length > 0)
     .map((line) => (line.startsWith(CHECK_PREFIX + ": ") ? line : CHECK_PREFIX + ": " + line))
     .join("\n");
@@ -39,7 +39,7 @@ function inputError(message) {
 
 // The one line that says why a child process failed: an error line, a size-ratchet line, or the first line.
 function reasonLine(error) {
-  const lines = (String(error.stderr ?? "") + "\n" + String(error.stdout ?? "")).split("\n").map((line) => line.trim()).filter(Boolean);
+  const lines = (String(error.stderr ?? "") + "\n" + String(error.stdout ?? "")).split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
   return lines.find((line) => /^[A-Za-z]*Error\b/.test(line) || line.startsWith("size-ratchet:")) ?? lines[0] ?? error.message;
 }
 

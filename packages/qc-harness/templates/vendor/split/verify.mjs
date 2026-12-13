@@ -11,6 +11,7 @@ import {
   identifiersOf,
   importTable,
   isMain,
+  lf,
   loadConfig,
   runMain,
   scanTokens,
@@ -24,6 +25,20 @@ const DEFINE_CALL = "defineStorageMethods";
 
 const toPosix = (value) => value.split(path.sep).join("/");
 const escapeRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+function normalizeDrive(posixPath) {
+  return process.platform === "win32" && /^[a-z]:\//.test(posixPath)
+    ? posixPath[0].toUpperCase() + posixPath.slice(1)
+    : posixPath;
+}
+
+// Counts characters between two positions after normalizing CRLF to LF so C4 offsets match across checkouts.
+function lfOffset(sourceFile, pos, from = 0) {
+  const text = sourceFile.getFullText();
+  // An LF checkout needs no copy, and C4 calls this once for each identifier.
+  if (!text.includes("\r")) return pos - from;
+  return lf(text.slice(from, pos)).length;
+}
 
 // Reads the blob hash of a path at a commit, or "missing" when the commit has no such path.
 function blobOf(root, ref, file) {
@@ -276,27 +291,28 @@ function bindingKey(tree, unit, shift, id) {
   const decl = symbol.getDeclarations()[0];
   if (!decl) return "nodecl:" + symbol.getName();
   if (decl.getSourceFile() === unit.getSourceFile() && decl.getPos() >= unit.getPos() && decl.getEnd() <= unit.getEnd()) {
-    const offset = decl.getStart() - unit.getStart();
+    const offset = lfOffset(unit.getSourceFile(), decl.getStart(), unit.getStart());
     return "local:" + (offset > 0 ? offset - shift : offset) + ":" + symbol.getName();
   }
-  const filePath = toPosix(decl.getSourceFile().getFilePath());
+  const filePath = normalizeDrive(toPosix(decl.getSourceFile().getFilePath()));
   const marker = filePath.lastIndexOf("/node_modules/");
   const relative = marker >= 0 ? filePath.slice(marker + "/node_modules/".length) : path.posix.relative(tree.root, filePath);
   if (relative === tree.config.file || relative.startsWith(tree.config.targetDir + "/")) {
     return "split:" + symbol.getName() + ":" + decl.getKindName() + ":" + declarationHash(decl);
   }
-  return relative + ":" + decl.getStart();
+  return relative + ":" + lfOffset(decl.getSourceFile(), decl.getStart());
 }
 
 function openTree(root, config, extra) {
-  const project = new Project({ tsConfigFilePath: path.join(root, "tsconfig.json"), skipAddingFilesFromTsConfig: true });
-  const source = project.addSourceFileAtPath(path.join(root, config.file));
+  const fsRoot = realpathSync.native(root);
+  const project = new Project({ tsConfigFilePath: path.join(fsRoot, "tsconfig.json"), skipAddingFilesFromTsConfig: true });
+  const source = project.addSourceFileAtPath(path.join(fsRoot, config.file));
   const targets = {};
   for (const file of extra) {
-    if (existsSync(path.join(root, file))) targets[file] = project.addSourceFileAtPath(path.join(root, file));
+    if (existsSync(path.join(fsRoot, file))) targets[file] = project.addSourceFileAtPath(path.join(fsRoot, file));
   }
   project.resolveSourceFileDependencies();
-  return { root: toPosix(root), fsRoot: root, config, project, source, targets };
+  return { root: normalizeDrive(toPosix(fsRoot)), fsRoot, config, project, source, targets };
 }
 
 // C1 to C5 on the base tree and the new tree.
@@ -368,7 +384,7 @@ function checkUnits(baseTree, newTree, config, spec, fail) {
     for (const property of literal.getProperties()) {
       const name = memberName(property);
       if (!Node.isMethodDeclaration(property) || !Object.hasOwn(spec.methods, name) || spec.methods[name] !== object) {
-        fail("C1 member", file + ": " + object + " holds " + property.getText().split("\n")[0] + ", which is not a method of the step spec for " + object);
+        fail("C1 member", file + ": " + object + " holds " + property.getText().split(/\r?\n/)[0] + ", which is not a method of the step spec for " + object);
       }
       expected.push(...scanTokens(property.getText(true)), ",");
     }
@@ -388,7 +404,7 @@ function checkUnits(baseTree, newTree, config, spec, fail) {
     for (const statement of sourceFile.getStatements()) {
       if (Node.isImportDeclaration(statement)) continue;
       if (!own.has(declName(statement))) {
-        fail("C1 member", file + ": " + statement.getText().split("\n")[0] + " is not an import or a unit of the step spec");
+        fail("C1 member", file + ": " + statement.getText().split(/\r?\n/)[0] + " is not an import or a unit of the step spec");
       }
       for (const name of identifiersOf(statement)) used.add(name);
     }
@@ -527,7 +543,7 @@ function checkUnits(baseTree, newTree, config, spec, fail) {
 
 function formatVerifyError(message) {
   const lines = String(message)
-    .split("\n")
+    .split(/\r?\n/)
     .filter((line) => line.length > 0);
   if (lines.length === 0) return ["split:verify: unexpected error"];
   return lines.map((line) => (line.startsWith("split:verify: ") ? line : "split:verify: " + line));
@@ -536,7 +552,7 @@ function formatVerifyError(message) {
 // Checks out the merge base into a temporary worktree, links node_modules to the root, and runs fn on it.
 export function withBaseTree(root, mergeBase, fn, hooks = {}) {
   const unlink = hooks.unlink ?? unlinkSync;
-  const dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), "split-verify-base-")));
+  const dir = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), "split-verify-base-")));
   const link = path.join(dir, "node_modules");
   let added = false;
   let linked = false;

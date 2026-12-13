@@ -68,8 +68,10 @@ export function loadConfig(root) {
   };
 }
 
+export const lf = (value) => value.replace(/\r\n/g, "\n");
+
 export function scanTokens(text) {
-  const scanner = ts.createScanner(ts.ScriptTarget.Latest, true, ts.LanguageVariant.Standard, text);
+  const scanner = ts.createScanner(ts.ScriptTarget.Latest, true, ts.LanguageVariant.Standard, lf(text));
   const tokens = [];
   while (scanner.scan() !== SyntaxKind.EndOfFileToken) {
     tokens.push(scanner.getTokenText());
@@ -243,7 +245,7 @@ export function git(cwd, ...args) {
       maxBuffer: 1 << 28,
     }).trim();
   } catch (error) {
-    const reason = String(error.stderr || error.message).trim().split("\n")[0];
+    const reason = String(error.stderr || error.message).trim().split(/\r?\n/)[0];
     throw new Error(`git ${args.join(" ")}: failed: ${reason}`);
   }
 }
@@ -259,7 +261,7 @@ export function headText(root, file) {
       maxBuffer: 1 << 28,
     });
   } catch (error) {
-    const reason = String(error.stderr || error.message).trim().split("\n")[0];
+    const reason = String(error.stderr || error.message).trim().split(/\r?\n/)[0];
     throw new SplitInputError(`${file}: not readable at HEAD in ${root}. Commit it first: ${reason}`);
   }
 }
@@ -269,7 +271,6 @@ export function headText(root, file) {
 // because census and plan read the working tree and the hash names HEAD.
 export function sourceSha256(root, file, text) {
   const blob = headText(root, file);
-  const lf = (value) => value.replace(/\r\n/g, "\n");
   if (lf(text) !== lf(blob)) {
     throw new SplitInputError(`${file}: the working tree differs from HEAD. Commit the change, then run split:census and split:plan again.`);
   }
@@ -278,7 +279,7 @@ export function sourceSha256(root, file, text) {
 
 export function isMain(metaUrl) {
   try {
-    return Boolean(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(metaUrl));
+    return Boolean(process.argv[1]) && realpathSync.native(process.argv[1]) === realpathSync.native(fileURLToPath(metaUrl));
   } catch {
     return false;
   }

@@ -31,9 +31,11 @@ const TEMPLATES_DIR = fileURLToPath(new URL("../../templates/vendor", import.met
 const PACKAGE_NODE_MODULES = fileURLToPath(new URL("../../node_modules", import.meta.url));
 const EXPECTED_PLAN_FILE = fileURLToPath(new URL("./fixtures/expected-plan.json", import.meta.url));
 const STAMP_PREFIX = "// Vendored from architecture-harness ";
+const normalizePath = (value) => value.replaceAll("\\", "/");
+const canonicalPath = (value) => normalizePath(realpathSync.native(value));
 
 function fixtureRepo(t) {
-  const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "split-fixture-")));
+  const root = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), "split-fixture-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   cpSync(FIXTURE_DIR, root, { recursive: true });
   const vendorOut = [];
@@ -83,7 +85,7 @@ test("L2 firstDiff returns null when equal and names the differing index with co
 });
 
 test("L3 loadConfig throws SplitInputError naming missing className", (t) => {
-  const dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), "split-config-")));
+  const dir = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), "split-config-")));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const raw = JSON.parse(readFileSync(path.join(FIXTURE_DIR, "split.config.json"), "utf8"));
   delete raw.className;
@@ -136,6 +138,7 @@ test("L4 instanceName finds storage and closureOf detects a stopHit on the fixtu
   });
 
   assert.deepEqual(scanTokens("const x = 1; // comment\n"), ["const", "x", "=", "1", ";"]);
+  assert.deepEqual(scanTokens("const s = `a\r\nb`;\r\n"), scanTokens("const s = `a\nb`;\n"));
   assert.equal(sha256("abc").length, 64);
 });
 
@@ -235,7 +238,7 @@ test("P2 census refuses the method that uses this and names the reason", (t) => 
 });
 
 test("P2b census names each other refusal reason", (t) => {
-  const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "split-census-")));
+  const root = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), "split-census-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   writeRepoFile(root, "server/storage.ts", [
     "export class AppStorage {",
@@ -751,7 +754,10 @@ function correctStep(t, group = "drawing-strokes-a") {
 }
 
 function worktrees(root) {
-  return git(root, "worktree", "list", "--porcelain").split("\n").filter((line) => line.startsWith("worktree "));
+  return git(root, "worktree", "list", "--porcelain")
+    .split(/\r?\n/)
+    .filter((line) => line.startsWith("worktree "))
+    .map((line) => "worktree " + canonicalPath(line.slice("worktree ".length)));
 }
 
 test("P1 a correct step passes C0 to C5 with no failure", (t) => {
@@ -829,13 +835,13 @@ test("P6c a failing verify removes its base worktree", (t) => {
   const result = runVerify(root);
   assert.equal(result.status, 1);
   assert.ok(result.failures.some((line) => line.startsWith("C3")), result.failures.join("\n"));
-  assert.deepEqual(worktrees(root), ["worktree " + root]);
+  assert.deepEqual(worktrees(root), ["worktree " + canonicalPath(root)]);
 });
 
 test("P6d verify unlinks node_modules before it removes the base worktree", { skip: process.platform === "win32" && "the git wrapper is a shell script" }, (t) => {
   // On Windows, a remove that meets the junction can delete the files of the real node_modules. So the link goes first.
   const root = correctStep(t);
-  const bin = realpathSync(mkdtempSync(path.join(os.tmpdir(), "split-git-wrap-")));
+  const bin = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), "split-git-wrap-")));
   t.after(() => rmSync(bin, { recursive: true, force: true }));
   const realGit = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
   const log = path.join(bin, "remove.log");
@@ -872,11 +878,11 @@ test("P8 the base tree reaches node_modules through a link to the root", async (
     say: () => {},
     onBaseTree: (baseRoot) => {
       const link = path.join(baseRoot, "node_modules");
-      seen.push({ link: lstatSync(link).isSymbolicLink(), target: realpathSync(link) });
+      seen.push({ link: lstatSync(link).isSymbolicLink(), target: canonicalPath(link) });
     },
   });
   assert.deepEqual(result, { exitCode: 0, failures: [] });
-  assert.deepEqual(seen, [{ link: true, target: realpathSync(path.join(root, "node_modules")) }]);
+  assert.deepEqual(seen, [{ link: true, target: canonicalPath(path.join(root, "node_modules")) }]);
   assert.equal(worktrees(root).length, 1);
 });
 
@@ -1290,7 +1296,7 @@ test("V24 base-worktree cleanup keeps the first error when unlinking node_module
 });
 
 test("V25 plan reads size-baseline.json relative to the repository top when root is a subdirectory", (t) => {
-  const repoRoot = realpathSync(mkdtempSync(path.join(os.tmpdir(), "split-subdir-")));
+  const repoRoot = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), "split-subdir-")));
   t.after(() => rmSync(repoRoot, { recursive: true, force: true }));
   const subRoot = path.join(repoRoot, "apps/web");
   cpSync(FIXTURE_DIR, subRoot, { recursive: true });
@@ -1571,4 +1577,72 @@ test("V32 a failed size baseline reports one reason line, not a stack trace", (t
   assert.deepEqual(caught.message.split("\n").length, 1, caught.message);
   assert.match(caught.message, /^split:step: the size baseline failed after commit R: Error: Cannot find module .*missing\.mjs/);
   assert.equal(git(root, "rev-parse", "HEAD"), head);
+});
+
+test("V33 verify passes when core.autocrlf=true checks out CRLF, and still catches defects", (t) => {
+  // Case 1: LF working tree with core.autocrlf=true (the base worktree checks out CRLF).
+  const lfHead = fixtureRepo(t);
+  git(lfHead, "config", "core.autocrlf", "true");
+  writePlan(lfHead);
+  assert.equal(runStep(lfHead, ["T", "drawing-strokes-a", "--issue", "1", "--base", "main"]).status, 0);
+  const res1 = runVerify(lfHead);
+  assert.deepEqual(res1.failures, []);
+  assert.equal(res1.status, 0);
+
+  // Case 2: CRLF checkout in the working tree, plus a multi-line template literal in a moved method.
+  const crlfHead = fixtureRepo(t);
+  git(crlfHead, "checkout", "-q", "main");
+  const storagePath = path.join(crlfHead, "server/storage.ts");
+  const before = readFileSync(storagePath, "utf8");
+  const updated = before.replace(
+    "    if (!row) {\n      return undefined;\n    }",
+    "    const note = `stroke\nlabel`;\n    void note;\n    if (!row) {\n      return undefined;\n    }",
+  );
+  assert.notEqual(updated, before);
+  writeFileSync(storagePath, updated);
+  execFileSync(process.execPath, ["script/size-ratchet.mjs", "baseline", "--base", "main"], { cwd: crlfHead, stdio: "pipe" });
+  git(crlfHead, "add", "-A");
+  git(crlfHead, "commit", "-q", "--amend", "--no-edit");
+
+  git(crlfHead, "config", "core.autocrlf", "true");
+  for (const dir of ["server", "shared"]) rmSync(path.join(crlfHead, dir), { recursive: true, force: true });
+  git(crlfHead, "checkout", "--", "server", "shared");
+  git(crlfHead, "checkout", "-q", "-B", "step", "main");
+  assert.ok(readFileSync(storagePath, "utf8").includes("\r\n"), "checkout did not write CRLF");
+  assert.ok(readFileSync(path.join(crlfHead, "server/db.ts"), "utf8").includes("\r\n"), "db.ts did not get CRLF");
+
+  writePlan(crlfHead);
+  const stepRun = runStep(crlfHead, ["T", "drawing-strokes-a", "--issue", "1", "--base", "main"]);
+  assert.equal(stepRun.status, 0, stepRun.stderr);
+  const res2 = runVerify(crlfHead);
+  assert.deepEqual(res2.failures, []);
+  assert.equal(res2.status, 0);
+
+  // A real token edit in the multi-line template literal still fails C2 under CRLF.
+  const targetPath = path.join(crlfHead, "server/storage/drawing-strokes-a.ts");
+  writeFileSync(targetPath, readFileSync(targetPath, "utf8").replace("`stroke", "`line"));
+  git(crlfHead, "commit", "-q", "-am", "mutate template literal");
+  const bad = runVerify(crlfHead);
+  assert.equal(bad.status, 1);
+  assert.ok(bad.failures.some((line) => line.startsWith("C2 tokens: getDrawingStroke differs")), bad.failures.join("\n"));
+});
+
+test("V34 verify and worktree checks normalize symlinked root paths", async (t) => {
+  const { verify } = await import("../../templates/vendor/split/verify.mjs");
+  const root = correctStep(t);
+  const holder = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), "split-alias-")));
+  t.after(() => rmSync(holder, { recursive: true, force: true }));
+  const alias = path.join(holder, "repo-link");
+  symlinkSync(root, alias, "junction");
+
+  const previous = process.env.SPLIT_FULL_TESTS;
+  process.env.SPLIT_FULL_TESTS = "1";
+  t.after(() => {
+    if (previous === undefined) delete process.env.SPLIT_FULL_TESTS;
+    else process.env.SPLIT_FULL_TESTS = previous;
+  });
+
+  const result = verify(alias, loadConfig(alias), { base: "main", say: () => {} });
+  assert.deepEqual(result, { exitCode: 0, failures: [] });
+  assert.deepEqual(worktrees(alias), ["worktree " + canonicalPath(alias)]);
 });

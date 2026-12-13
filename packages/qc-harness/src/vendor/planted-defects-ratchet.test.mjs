@@ -13,7 +13,7 @@ const entries = (...ids) => ids.map((id) => ({ id, file: "f.ts", old: "a", new: 
 const listText = (...ids) => JSON.stringify(entries(...ids), null, 2) + "\n";
 
 const repo = (t) => {
-  const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "defect-ratchet-")));
+  const root = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), "defect-ratchet-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   git(root, "init", "-q", "-b", "main");
   git(root, "config", "user.name", "Test");

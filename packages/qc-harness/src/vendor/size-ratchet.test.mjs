@@ -16,7 +16,7 @@ const baselineText = (files, settings = {}) => JSON.stringify({ limit: 800, incl
 const exception = (file, maxLines, until) => ({ file, maxLines, reason: "hotfix", until, decidedBy: "a person" });
 
 const repo = (t) => {
-  const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "size-ratchet-")));
+  const root = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), "size-ratchet-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   git(root, "init", "-q", "-b", "main");
   git(root, "config", "user.name", "Test");

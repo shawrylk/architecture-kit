@@ -37,7 +37,7 @@ const commitAll = (root, message) => {
 };
 
 function emptyRepo(t) {
-  const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "block-ladder-")));
+  const root = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), "block-ladder-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   git(root, "init", "-q", "-b", "main");
   git(root, "config", "user.name", "Test");
@@ -48,7 +48,7 @@ function emptyRepo(t) {
 }
 
 function splitRepo(t) {
-  const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "block-ladder-split-")));
+  const root = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), "block-ladder-split-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   cpSync(FIXTURE, root, { recursive: true });
   git(root, "init", "-q", "-b", "main");
@@ -243,7 +243,7 @@ test("B6 verify: passes a good step and fails each planted defect with its check
   assert.equal(good.code, 0, good.out);
   assert.match(good.out, /passes C0 to C5, C8 and the lockfile check/);
   assert.equal(run(root, VERIFY, FULL).out, good.out, "B6.2 same output twice");
-  assert.equal(git(root, "worktree", "list").split("\n").length, 1, "B6.2 no worktree left");
+  assert.equal(git(root, "worktree", "list").split(/\r?\n/).length, 1, "B6.2 no worktree left");
   assert.equal(status(root), "");
   let result = run(root, VERIFY, { SPLIT_FULL_TESTS: "0" });
   assert.equal(result.code, 1, "B6.3");
