@@ -310,6 +310,7 @@ They also deny `Read` of every file in `~/.ssh`.
 `.env.example` stays readable. Shell reads still need the operating system sandbox.
 The `statusLine.command` stays `node "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/statusline.js"`.
 The status line needs a Nerd Font for its powerline glyphs.
+The first segment names the machine: its hostname in capitals, up to the first dot, in a color picked from the hostname. `QC_STATUSLINE_HOST=0` turns the segment off.
 The context segment reads `autoCompactWindow` from the user, project and local settings, and turns red at 80% of that window.
 The CI segment follows the git segment. For a named branch with a remote, it shows the checks of the open pull request: `CI 12/14 ok, 1 run, 1 fail`, `CI green` or `CI red, 2 fail`.
 When the repository has online self-hosted runners and `gh` can list them, the segment adds `runners <n> busy, <n> idle`. That list needs admin access to the repository.

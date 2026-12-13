@@ -326,3 +326,10 @@ test("a render does not wait for gh: it records the request, and a later render 
   for (let i = 0; i < 100 && f.entry().at === undefined; i++) await new Promise(resolve => setTimeout(resolve, 100));
   assert.match(f.run(f.cwd, { QC_STATUSLINE_GH: gh }), / CI green /);
 });
+
+test("names the machine first and hides it with QC_STATUSLINE_HOST=0", async t => {
+  const f = fixture(t);
+  const host = (await import("node:os")).hostname().split(".")[0].toUpperCase();
+  assert.ok(f.run().startsWith(` ${host} `));
+  assert.ok(!f.run(f.cwd, { QC_STATUSLINE_HOST: "0" }).startsWith(` ${host} `));
+});

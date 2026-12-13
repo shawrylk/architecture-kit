@@ -208,6 +208,18 @@ function ciSegment(dir, git) {
   } catch { return null; }
 }
 
+// Names the machine, so two machines with the same desktop are easy to tell
+// apart. The color comes from the hostname, so each machine keeps its color.
+const HOST_COLORS = [[20, 120, 110], [110, 40, 160], [30, 80, 170], [150, 60, 20], [140, 30, 80], [70, 100, 30]];
+function hostSegment() {
+  if (process.env.QC_STATUSLINE_HOST === '0') return null;
+  const host = os.hostname().split('.')[0];
+  if (!host) return null;
+  let hash = 0;
+  for (const char of host) hash = (hash * 31 + char.codePointAt(0)) >>> 0;
+  return { text: host.toUpperCase(), color: HOST_COLORS[hash % HOST_COLORS.length] };
+}
+
 function fleetSegment(dir) {
   try {
     // Keep in sync with fleetPath in the CLI; this script runs standalone.
@@ -575,6 +587,7 @@ process.stdin.on('data', (d) => { raw += d; }).on('end', () => {
   }
 
   const line1 = [
+    hostSegment(),
     { text: tildePath(dir), color: ORANGE_BROWN },
     git ? { text: gitSegmentText(git), color: DARK_GREY } : null,
     ciSegment(dir, git),
