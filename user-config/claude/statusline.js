@@ -294,7 +294,9 @@ function boxBar(pct) {
 }
 
 // Context against the auto-compact window: the last autoCompactWindow in user, project and local settings, else the model window.
-function compactWindow(projectDir, size) {
+// agy has no auto-compact setting, so its window is the model window.
+function compactWindow(projectDir, size, agy) {
+  if (agy) return typeof size === 'number' && size > 0 ? size : null;
   const home = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
   const files = [path.join(home, 'settings.json')];
   if (projectDir) files.push(path.join(projectDir, '.claude', 'settings.json'), path.join(projectDir, '.claude', 'settings.local.json'));
@@ -309,18 +311,33 @@ function compactWindow(projectDir, size) {
   }
   return typeof size === 'number' && size > 0 ? Math.min(value ?? size, size) : value;
 }
-function contextText(pct, size, projectDir) {
-  const window = compactWindow(projectDir, size);
-  if (typeof size !== 'number' || size <= 0 || !window) return `◔ ${Math.round(pct)}%`;
-  const used = (pct / 100) * size;
-  return `◔ ${Math.round(used / 1000)}K/${Math.round(window / 1000)}K (${Math.round((used / window) * 100)}%)`;
+
+// The tokens in context now: the last request's input, cache writes and cache reads.
+// used_percentage is not a share of context_window_size: Claude Code divides by a
+// smaller effective window, so 20% of a 1M window can mean 80K tokens, not 200K.
+function contextUsed(cw) {
+  const u = cw?.current_usage;
+  if (u && typeof u === 'object') {
+    const n = ['input_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens']
+      .reduce((sum, key) => sum + (typeof u[key] === 'number' ? u[key] : 0), 0);
+    if (n > 0) return n;
+  }
+  return null;
 }
 
-// Red at 80% of the auto-compact window: the user asked for a warning there.
-function contextColor(pct, size, projectDir) {
-  const window = compactWindow(projectDir, size);
-  if (typeof size !== 'number' || size <= 0 || !window) return pct >= 80 ? RED : SLATE;
-  return ((pct / 100) * size) / window >= 0.8 ? RED : SLATE;
+// The context segment, or null before the first request.
+function contextSegment(cw, projectDir, agy) {
+  if (!cw || typeof cw !== 'object') return null;
+  const size = cw.context_window_size;
+  const window = compactWindow(projectDir, size, agy);
+  const used = contextUsed(cw);
+  if (used !== null && window) {
+    const share = used / window;
+    return { text: `◔ ${Math.round(used / 1000)}K/${Math.round(window / 1000)}K (${Math.round(share * 100)}%)`, color: share >= 0.8 ? RED : SLATE };
+  }
+  const pct = cw.used_percentage;
+  if (typeof pct !== 'number') return null;
+  return { text: `◔ ${Math.round(pct)}%`, color: pct >= 80 ? RED : SLATE };
 }
 
 // The fraction of the seven-day window elapsed so far, as a percentage, so
@@ -449,7 +466,8 @@ function codexSegment(nowSec) {
 }
 
 // ---- agy (Antigravity CLI) quota ------------------------------------------
-// agy's own status line script writes quota_cache.json whenever agy runs.
+// agy sends its quota to this script when agy runs it, and this script then
+// writes quota_cache.json, so a Claude Code session can show the last quota.
 const AGY_DIR = path.join(os.homedir(), '.gemini');
 const AGY_CACHE = path.join(AGY_DIR, 'antigravity-cli', 'quota_cache.json');
 const AGY_ACCOUNTS = path.join(AGY_DIR, 'google_accounts.json');
@@ -467,8 +485,14 @@ function agyAge(sec) {
   return `${Math.floor(sec / 86400)}d ago`;
 }
 
-function agySegment(nowSec) {
+function agySegment(nowSec, liveQuota) {
   try {
+    if (liveQuota && typeof liveQuota === 'object') {
+      try {
+        fs.mkdirSync(path.dirname(AGY_CACHE), { recursive: true });
+        fs.writeFileSync(AGY_CACHE, JSON.stringify({ updated: nowSec, quota: liveQuota }));
+      } catch { /* the status line must render even if the write fails */ }
+    }
     let account = '';
     try {
       const email = JSON.parse(fs.readFileSync(AGY_ACCOUNTS, 'utf8'))?.active;
@@ -478,8 +502,10 @@ function agySegment(nowSec) {
 
     // A machine without agy has no cache folder: show nothing there.
     if (!fs.existsSync(path.dirname(AGY_CACHE))) return null;
-    let cache;
-    try { cache = JSON.parse(fs.readFileSync(AGY_CACHE, 'utf8')); } catch { /* missing */ }
+    let cache = liveQuota && typeof liveQuota === 'object' ? { updated: nowSec, quota: liveQuota } : undefined;
+    if (!cache) {
+      try { cache = JSON.parse(fs.readFileSync(AGY_CACHE, 'utf8')); } catch { /* missing */ }
+    }
     const quota = cache?.quota;
     if (!quota || typeof quota !== 'object' || typeof cache.updated !== 'number') {
       return { text: `${prefix} · n/a`, color: DARK_GREY };
@@ -570,7 +596,8 @@ process.stdin.on('data', (d) => { raw += d; }).on('end', () => {
   const nowSec = Math.floor(Date.now() / 1000);
   const dir = j.workspace?.current_dir || j.cwd || process.cwd();
   const git = gitInfo(dir);
-  const ctxPct = j.context_window?.used_percentage;
+  // agy runs this script too: its input names the product and carries its quota.
+  const agy = j.product === 'antigravity';
   const model = j.model?.display_name;
   const fiveHour = j.rate_limits?.five_hour;
   const sevenDay = j.rate_limits?.seven_day;
@@ -592,7 +619,7 @@ process.stdin.on('data', (d) => { raw += d; }).on('end', () => {
     git ? { text: gitSegmentText(git), color: DARK_GREY } : null,
     ciSegment(dir, git),
     fleetSegment(dir),
-    typeof ctxPct === 'number' ? { text: contextText(ctxPct, j.context_window?.context_window_size, j.workspace?.project_dir || dir), color: contextColor(ctxPct, j.context_window?.context_window_size, j.workspace?.project_dir || dir) } : null,
+    contextSegment(j.context_window, j.workspace?.project_dir || dir, agy),
   ];
 
   const line2 = [
@@ -623,7 +650,7 @@ process.stdin.on('data', (d) => { raw += d; }).on('end', () => {
     { text: `${BUILDING_ICON} ${path.basename(configDir())}`, color: BLUE },
     weeklyPace,
     codexSegment(nowSec),
-    agySegment(nowSec),
+    agySegment(nowSec, agy ? j.quota : null),
   ];
 
   const line4 = fleetSegments(j.workspace?.project_dir || dir) || [];
