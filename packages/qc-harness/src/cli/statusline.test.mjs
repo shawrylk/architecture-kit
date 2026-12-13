@@ -30,11 +30,11 @@ function fixture(t, { checkout = true, checkoutName = "project" } = {}) {
       mkdirSync(path.dirname(nodeFile), { recursive: true });
       writeFileSync(nodeFile, JSON.stringify(value));
     },
-    run(dir = cwd, extraEnv = {}) {
+    run(dir = cwd, extraEnv = {}, payload = {}) {
       const result = spawnSync(process.execPath, [installed], {
         cwd: dir,
         env: { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: path.join(home, ".claude"), QC_FLEET_FILE: fleet, ...extraEnv },
-        input: JSON.stringify({ workspace: { current_dir: dir } }), encoding: "utf8",
+        input: JSON.stringify({ workspace: { current_dir: dir }, ...payload }), encoding: "utf8",
       });
       assert.equal(result.status, 0, result.stderr);
       assert.equal(result.stderr, "");
@@ -325,4 +325,47 @@ test("a render does not wait for gh: it records the request, and a later render 
   assert.equal(f.entry().asked, first.asked);
   for (let i = 0; i < 100 && f.entry().at === undefined; i++) await new Promise(resolve => setTimeout(resolve, 100));
   assert.match(f.run(f.cwd, { QC_STATUSLINE_GH: gh }), / CI green /);
+});
+
+test("names the machine first and hides it with QC_STATUSLINE_HOST=0", async t => {
+  const f = fixture(t);
+  const host = (await import("node:os")).hostname().split(".")[0].toUpperCase();
+  assert.ok(f.run().startsWith(` ${host} `));
+  assert.ok(!f.run(f.cwd, { QC_STATUSLINE_HOST: "0" }).startsWith(` ${host} `));
+});
+
+// Captured from Claude Code: used_percentage is 20, but 80,150 tokens is 8% of the 1M window.
+const claudeContext = {
+  context_window_size: 1000000, used_percentage: 20,
+  current_usage: { input_tokens: 2, output_tokens: 207, cache_creation_input_tokens: 621, cache_read_input_tokens: 79527 },
+};
+
+test("counts context tokens from current_usage, not from used_percentage", t => {
+  const f = fixture(t);
+  assert.match(f.run(f.cwd, {}, { context_window: claudeContext }), /◔ 80K\/1000K \(8%\)/);
+  mkdirSync(path.join(f.home, ".claude"));
+  writeFileSync(path.join(f.home, ".claude", "settings.json"), JSON.stringify({ autoCompactWindow: 300000 }));
+  assert.match(f.run(f.cwd, {}, { context_window: claudeContext }), /◔ 80K\/300K \(27%\)/);
+});
+
+test("shows the percentage when no request has reported usage yet", t => {
+  const f = fixture(t);
+  assert.match(f.run(f.cwd, {}, { context_window: { context_window_size: 1000000, used_percentage: 4, current_usage: null } }), /◔ 4%/);
+});
+
+test("measures agy context against the agy window and shows the quota agy sends", t => {
+  const f = fixture(t);
+  mkdirSync(path.join(f.home, ".claude"));
+  writeFileSync(path.join(f.home, ".claude", "settings.json"), JSON.stringify({ autoCompactWindow: 300000 }));
+  const out = f.run(f.cwd, {}, {
+    product: "antigravity",
+    context_window: { context_window_size: 1048576, used_percentage: 3, current_usage: { input_tokens: 10627, output_tokens: 24 } },
+    quota: { "gemini-5h": { remaining_fraction: 0.78, reset_in_seconds: 12496 }, "gemini-weekly": { remaining_fraction: 0.75 } },
+  });
+  assert.match(out, /◔ 11K\/1049K \(1%\)/);
+  assert.match(out, /✦ agy · 5h 78% · wk 75% · now/);
+  const cache = JSON.parse(readFileSync(path.join(f.home, ".gemini", "antigravity-cli", "quota_cache.json"), "utf8"));
+  assert.equal(cache.quota["gemini-5h"].remaining_fraction, 0.78);
+  // A Claude Code session then shows the quota that agy left.
+  assert.match(f.run(), /✦ agy · 5h 78% · wk 75%/);
 });

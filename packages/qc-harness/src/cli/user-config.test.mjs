@@ -493,7 +493,7 @@ for (const home of ["/home/person", "C:\\Users\\person"]) {
     };
     vm.runInNewContext(source, { process: fakeProcess, Buffer, require: (name) => {
       if (name === "fs" || name === "node:fs") return fakeFs;
-      if (name === "os" || name === "node:os") return { homedir: () => home };
+      if (name === "os" || name === "node:os") return { homedir: () => home, hostname: () => "testbox" };
       if (name === "path" || name === "node:path") return home.startsWith("C:") ? path.win32 : path.posix;
       if (name === "child_process" || name === "node:child_process") return { execFileSync: () => { throw new Error("No repository"); } };
       throw new Error(`Unexpected module ${name}`);
