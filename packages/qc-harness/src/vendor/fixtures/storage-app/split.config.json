@@ -1,0 +1,16 @@
+{
+  "file": "server/storage.ts",
+  "className": "AppStorage",
+  "stop": ["AppStorage", "IAppStorage", "storage"],
+  "targetDir": "server/storage",
+  "defineHelper": "server/storage/define-methods.ts",
+  "schemaModules": ["../shared/schema"],
+  "routeGlob": "server/routes/**/*.ts",
+  "stepsDir": "split-steps",
+  "sizeScript": "script/size-ratchet.mjs",
+  "alsoAllowed": [],
+  "commitMessages": {
+    "rewrite": "Rewrite {group} methods in place (#{issue}, {spec})",
+    "move": "Move {group} methods to their file (#{issue}, {spec})"
+  }
+}

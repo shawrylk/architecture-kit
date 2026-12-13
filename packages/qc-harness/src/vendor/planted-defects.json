@@ -1,0 +1,114 @@
+[
+  {
+    "id": "D1",
+    "file": "server/storage/drawing-strokes-a.ts",
+    "old": "eq(drawingStrokes.id, id),",
+    "new": "eq(drawingStrokes.drawingId, id),",
+    "expect": "C2"
+  },
+  {
+    "id": "D2",
+    "file": "server/storage/drawing-strokes-a.ts",
+    "old": "import { eq } from \"../conditions\";",
+    "new": "import { ne as eq } from \"../conditions\";",
+    "expect": "C4"
+  },
+  {
+    "id": "D3",
+    "file": "server/storage/drawing-strokes-a.ts",
+    "old": "async getDrawingStroke(id: number)",
+    "new": "async fetchDrawingStroke(id: number)",
+    "expect": "C1"
+  },
+  {
+    "id": "D4",
+    "file": "server/storage/drawing-strokes-a.ts",
+    "old": "getDrawingStroke(id: number): Promise<DrawingStroke | undefined>",
+    "new": "getDrawingStroke(id: number): Promise<DrawingStroke>",
+    "expect": "C2"
+  },
+  {
+    "id": "D5",
+    "file": "server/storage.ts",
+    "old": "export const storage = new AppStorage();",
+    "new": "export const storage = new AppStorage() as AppStorage;",
+    "expect": "C3"
+  },
+  {
+    "id": "D6",
+    "file": "server/storage/shared/with-page-guard.ts",
+    "old": "page < 1",
+    "new": "page < 0",
+    "expect": "C2"
+  },
+  {
+    "id": "D7",
+    "file": "server/storage/drawing-strokes-a.ts",
+    "old": "import { withPageGuard } from \"./shared/with-page-guard\";",
+    "new": "import { withPageGuard } from \"./page-guard\";",
+    "expect": "C4",
+    "add": {
+      "file": "server/storage/page-guard.ts",
+      "text": "export function withPageGuard<T>(page: number, work: () => Promise<T>): Promise<T> {\n  return work();\n}\n"
+    }
+  },
+  {
+    "id": "D8",
+    "file": "server/storage.ts",
+    "old": "import { eq } from \"./conditions\";",
+    "new": "import { eq } from \"./conditions\";\nimport \"./routes/strokes\";",
+    "expect": "C3"
+  },
+  {
+    "id": "D9",
+    "file": "server/storage/drawing-strokes-a.ts",
+    "old": "\n};\n",
+    "new": "\n};\n\n(globalThis as any).splitProbe = 1;\n",
+    "expect": "C1"
+  },
+  {
+    "id": "D10",
+    "file": "server/storage/drawing-strokes-a.ts",
+    "old": "export const drawingStrokesAMethods = {\n",
+    "new": "export const drawingStrokesAMethods = {\n  ...((globalThis as any).splitProbe = 1, {}),\n",
+    "expect": "C1"
+  },
+  {
+    "id": "D11",
+    "file": "server/storage/drawing-strokes-a.ts",
+    "old": "\n};\n",
+    "new": "\n}, splitProbe = ((globalThis as any).splitProbe = 1);\n",
+    "expect": "C1"
+  },
+  {
+    "id": "D12",
+    "file": "server/storage.ts",
+    "old": "\ndefineStorageMethods(AppStorage, drawingStrokesAMethods);\n",
+    "new": "\n",
+    "expect": "C3"
+  },
+  {
+    "id": "D13",
+    "file": "server/storage.ts",
+    "delete": true,
+    "expect": "C0"
+  },
+  {
+    "id": "D14",
+    "file": "server/storage.ts",
+    "old": "import { drawingStrokesAMethods } from \"./storage/drawing-strokes-a\";",
+    "new": "import { drawingStrokesAMethods } from \"./storage/drawing-strokes-a\";\nimport { earlierMethods } from \"./storage/earlier\";",
+    "expect": "C1",
+    "add": {
+      "file": "server/storage/earlier.ts",
+      "text": "export const earlierMethods = {\n  async getDrawingStroke() {\n    return undefined;\n  },\n};\n"
+    }
+  },
+  {
+    "id": "D15",
+    "file": "server/storage.ts",
+    "old": "export const storage = new AppStorage();",
+    "new": "const duplicateMethods = {\n  async getDrawingStroke() {\n    return undefined;\n  },\n};\n\nexport const storage = new AppStorage();",
+    "expect": "C1"
+  }
+]

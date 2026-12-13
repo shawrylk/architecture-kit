@@ -1,0 +1,6 @@
+{
+  "limit": 60,
+  "include": ["server/**/*.ts", "shared/**/*.ts"],
+  "exclude": [],
+  "files": {}
+}

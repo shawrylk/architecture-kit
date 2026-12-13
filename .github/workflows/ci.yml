@@ -117,6 +117,13 @@ jobs:
         env:
           QC_REQUIRE_CHROME: "1"
           BEFORE: ${{ github.event.before }}
+      - name: planted defects only grow
+        if: matrix.os == 'ubuntu-latest' && github.event_name == 'pull_request'
+        run: node scripts/planted-defects-ratchet.mjs --base origin/main
+      - name: planted defects only grow after a push
+        if: matrix.os == 'ubuntu-latest' && github.event_name == 'push' && github.event.before != '' && github.event.before != '0000000000000000000000000000000000000000'
+        env: { BEFORE: "${{ github.event.before }}" }
+        run: node scripts/planted-defects-ratchet.mjs --base "$BEFORE"
       - run: pnpm test
         if: github.event_name == 'schedule' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (github.event.before == '' || github.event.before == '0000000000000000000000000000000000000000'))
         env: { QC_REQUIRE_CHROME: "1" }

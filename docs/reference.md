@@ -121,6 +121,57 @@ A repository pins the version in one script. For example:
 "kit:drift": "pnpm dlx --package=architecture-harness@0.35.0 qc vendor --check size"
 ```
 
+#### The `split` pack
+
+The `split` pack gives a repository four commands and one helper that split one large file in safe steps. Each step moves code and nothing else. Each tool is a vendored script, so the repository needs no kit install. The scripts import `ts-morph` from the repository. Pin `ts-morph` to `28.0.0` in the repository.
+
+```bash
+qc vendor split
+```
+
+The command writes these files:
+
+- `script/split/lib.mjs`, `census.mjs`, `plan.mjs`, `step.mjs` and `verify.mjs`.
+- `server/storage/define-methods.ts`, the helper that the rewritten code calls.
+
+It does not write `split.config.json`. The repository owns that file.
+
+The four commands and the helper:
+
+| Command or helper | What it does |
+|---|---|
+| `node script/split/census.mjs` | Reads the configured file. Records, for each method, its line span, its tables, its `this` members, its helpers and the reason for a refusal. Writes `.split/split-census.json`. |
+| `node script/split/plan.mjs` | Reads the census. Offers option T (group by table) and option R (group by route). Shows the size of each group and the groups that a stop name blocks. Writes `.split/split-plan.json`. It changes no source file. |
+| `node script/split/step.mjs <option> <group> --issue <n> --base <ref>` | Moves one group in two commits. The first commit rewrites the methods in place. The second commit moves them to their own file, writes the step spec, and updates `size-baseline.json`. It refuses a method that uses `this`, and names the reason. It changes no file when `--issue` is missing. |
+| `node script/split/verify.mjs --base <ref>` | Checks the branch against the merge base. It runs the checks C0 to C5, C8 and the lockfile check on the new step spec. Exit 0 means pass. Exit 1 means a check failed, and each failure names its witness. |
+| `define-methods.ts` | Not a command. It exports `defineStorageMethods(target, methods)`. The helper adds each function to the class prototype with the descriptor of a class method. It throws when a name is defined twice. |
+
+`verify.mjs` also reads the folder `stepsDir`:
+
+- No new step spec: it prints that no step is new, and exits 0.
+- One new step spec: it runs the checks. It needs `SPLIT_FULL_TESTS=1`, and it needs the same `pnpm-lock.yaml` at the merge base and at `HEAD`.
+- Two or more new step specs, or a changed or deleted spec: it fails and names each path.
+
+The file `split.config.json` sits at the root of the repository. The repository writes it by hand. `qc vendor` does not write it, and `--check` does not compare it. The scripts read every repository name from it, so no name is fixed in a script.
+
+| Key | Meaning |
+|---|---|
+| `file` | The file to split. |
+| `className` | The class in that file. |
+| `stop` | Names that a moved closure must not reach. A closure that reaches one is not offered. |
+| `targetDir` | The folder for the new files. |
+| `defineHelper` | The path of the vendored `define-methods.ts`. |
+| `schemaModules` | The import paths of the schema. |
+| `routeGlob` | The route files that the census reads. |
+| `stepsDir` | The folder for the step specs. |
+| `sizeScript` | The vendored size ratchet. Step P runs its `baseline` command. |
+| `alsoAllowed` | More files that check C0 allows in a step. |
+| `commitMessages` | The two commit messages, `rewrite` and `move`. The script fills in `{group}`, `{spec}` and `{issue}`. |
+
+A step pull request needs the label `full-ci`. The label makes CI run the full test suite, and not only the tests that relate to the change. The CI step sets `SPLIT_FULL_TESTS` to `1` when the pull request has the label, and to `0` when it does not. Without the label, `verify.mjs` fails with the witness `a step needs the full test suite`.
+
+The kit has its own rule for the planted defects that prove these checks. The list `packages/qc-harness/src/vendor/planted-defects.json` can only grow. The CI step `node scripts/planted-defects-ratchet.mjs --base <ref>` fails when an id of the merge base is missing at `HEAD`.
+
 ## Tutorial
 
 ### 1. Set up a repository
