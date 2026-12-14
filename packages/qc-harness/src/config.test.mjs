@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -344,8 +344,12 @@ test("a library is neither a switch nor a generator", () => {
 
 // A switch that turns nothing off is worse than no switch: it says the config
 // controls something it does not. Every name under `gates` must reach the runner.
+// The runner is `cli/check.mjs` plus the files that a split moves into `cli/check/`.
 test("every switch under gates is one the check runner reads", async () => {
-  const source = await readFile(path.join(here, "cli/check.mjs"), "utf8");
+  const folder = path.join(here, "cli/check");
+  const parts = (existsSync(folder) ? readdirSync(folder, { withFileTypes: true, recursive: true }) : []).filter((entry) => entry.isFile() && entry.name.endsWith(".mjs"));
+  const files = [path.join(here, "cli/check.mjs"), ...parts.map((entry) => path.join(entry.parentPath, entry.name))];
+  const source = (await Promise.all(files.map((file) => readFile(file, "utf8")))).join("\n");
   for (const gate of Object.keys(defaults.gates)) {
     assert.ok(
       source.includes(`"${gate}"`),
