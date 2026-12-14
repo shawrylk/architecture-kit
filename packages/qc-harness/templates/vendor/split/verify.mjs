@@ -13,10 +13,12 @@ import {
   isMain,
   lf,
   loadConfig,
+  resolveTarget,
   runMain,
   scanTokens,
   sha256,
 } from "./lib.mjs";
+import { checkModuleUnits } from "./verify-module.mjs";
 
 const USAGE = "usage: node verify.mjs --base <ref>";
 const SIZE_BASELINE = "size-baseline.json";
@@ -74,18 +76,51 @@ function readSpec(root, specPath) {
   } catch (error) {
     throw new SplitInputError(specPath + ": not valid JSON: " + error.message);
   }
+  const isObj = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+  if (spec?.mode === "module") {
+    if (typeof spec.file !== "string" || spec.file.length === 0) {
+      throw new SplitInputError(specPath + ": file must be a non-empty string");
+    }
+    for (const key of ["movedTop", "reexports"]) {
+      if (!isObj(spec[key])) throw new SplitInputError(specPath + ": " + key + " must be an object");
+    }
+    return spec;
+  }
   for (const key of ["objects", "movedTop", "methods"]) {
-    const value = spec?.[key];
-    if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    if (!isObj(spec?.[key])) {
       throw new SplitInputError(specPath + ": " + key + " must be an object");
     }
   }
   return spec;
 }
 
+function resolveSpecTarget(config, spec, specPath) {
+  let targetConfig;
+  if (config.targets) {
+    if (typeof spec.target === "string" && config.targets[spec.target]) {
+      targetConfig = resolveTarget(config, spec.target);
+    } else if (typeof spec.file === "string") {
+      const match = Object.entries(config.targets).find(([, entry]) => entry.file === spec.file);
+      if (!match) throw new SplitInputError(specPath + ": file " + spec.file + " is not in targets");
+      targetConfig = resolveTarget(config, match[0]);
+    } else {
+      throw new SplitInputError(specPath + ": target or file is missing");
+    }
+  } else {
+    targetConfig = { ...config, target: null };
+  }
+  if ((spec.mode === "module") !== (targetConfig.mode === "module")) {
+    throw new SplitInputError(specPath + ": mode does not match split.config.json");
+  }
+  if (targetConfig.mode === "module" && spec.file !== targetConfig.file) {
+    throw new SplitInputError(specPath + ": file " + spec.file + " does not match target " + targetConfig.file);
+  }
+  return targetConfig;
+}
+
 // C0: a step changes only the source file, new files of its spec under targetDir, its spec, the size baseline and alsoAllowed.
 function checkScope(changes, config, spec, specPath, fail) {
-  const targets = new Set([...Object.values(spec.objects), ...Object.values(spec.movedTop)]);
+  const targets = new Set([...Object.values(spec.objects ?? {}), ...Object.values(spec.movedTop)]);
   const allowed = new Set([specPath, SIZE_BASELINE, ...config.alsoAllowed]);
   for (const [status, file] of changes) {
     if (file === config.file) {
@@ -305,7 +340,24 @@ function bindingKey(tree, unit, shift, id) {
 
 function openTree(root, config, extra) {
   const fsRoot = realpathSync.native(root);
-  const project = new Project({ tsConfigFilePath: path.join(fsRoot, "tsconfig.json"), skipAddingFilesFromTsConfig: true });
+  const tsConfig = config.tsconfig === undefined ? "tsconfig.json" : config.tsconfig;
+  const projectOptions =
+    tsConfig === null
+      ? {
+          compilerOptions: {
+            allowJs: true,
+            checkJs: false,
+            module: ts.ModuleKind.NodeNext,
+            moduleResolution: ts.ModuleResolutionKind.NodeNext,
+          },
+          skipAddingFilesFromTsConfig: true,
+        }
+      : {
+          tsConfigFilePath: path.join(fsRoot, tsConfig),
+          ...(config.mode === "module" ? { compilerOptions: { allowJs: true, checkJs: false } } : {}),
+          skipAddingFilesFromTsConfig: true,
+        };
+  const project = new Project(projectOptions);
   const source = project.addSourceFileAtPath(path.join(fsRoot, config.file));
   const targets = {};
   for (const file of extra) {
@@ -648,29 +700,34 @@ function runChecks(root, config, options) {
   if (failures.length > 0) return { exitCode: 1, failures };
 
   const spec = readSpec(root, specPath);
-  checkScope(changes, config, spec, specPath, fail);
-  if (!existsSync(path.join(root, config.file))) {
-    if (failures.length === 0) fail("C0 scope", config.file + " (D): the source file was deleted");
+  const targetConfig = resolveSpecTarget(config, spec, specPath);
+  checkScope(changes, targetConfig, spec, specPath, fail);
+  if (!existsSync(path.join(root, targetConfig.file))) {
+    if (failures.length === 0) fail("C0 scope", targetConfig.file + " (D): the source file was deleted");
     return { exitCode: 1, failures };
   }
-  const targetFiles = [...new Set([...Object.values(spec.objects), ...Object.values(spec.movedTop)])];
+  const targetFiles = [...new Set([...Object.values(spec.objects ?? {}), ...Object.values(spec.movedTop)])];
   const summary = withBaseTree(
     root,
     mergeBase,
     (baseRoot) => {
       if (onBaseTree) onBaseTree(baseRoot);
-      const baseTree = openTree(baseRoot, config, []);
-      const newTree = openTree(root, config, targetFiles);
+      const baseTree = openTree(baseRoot, targetConfig, []);
+      const newTree = openTree(root, targetConfig, targetFiles);
       for (const file of targetFiles) if (!newTree.targets[file]) fail("C1 member", file + ": the target file is missing");
-      return checkUnits(baseTree, newTree, config, spec, fail);
+      if (targetConfig.mode === "module") {
+        return checkModuleUnits(baseTree, newTree, targetConfig, spec, changes, fail, { bindingKey, bindingNames });
+      }
+      return checkUnits(baseTree, newTree, targetConfig, spec, fail);
     },
     { unlink },
   );
   if (failures.length > 0) return { exitCode: 1, failures };
+  const label = targetConfig.mode === "module" ? "C0 to C8" : "C0 to C5, C8";
   return {
     exitCode: 0,
     failures,
-    notes: ["split:verify: " + specPath + " passes C0 to C5, C8 and the lockfile check (" + summary.units + " units, " + summary.identifiers + " identifiers)"],
+    notes: ["split:verify: " + specPath + " passes " + label + " and the lockfile check (" + summary.units + " units, " + summary.identifiers + " identifiers)"],
   };
 }
 
