@@ -124,6 +124,17 @@ jobs:
         if: matrix.os == 'ubuntu-latest' && github.event_name == 'push' && github.event.before != '' && github.event.before != '0000000000000000000000000000000000000000'
         env: { BEFORE: "${{ github.event.before }}" }
         run: node scripts/planted-defects-ratchet.mjs --base "$BEFORE"
+      # kit:drift pins the published kit, so a version bump in this repo does not fail it.
+      - name: size ratchet and vendored drift
+        if: matrix.os == 'ubuntu-latest'
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          pnpm kit:drift
+          if [[ "$EVENT" == pull_request ]]; then
+            node script/size-ratchet.mjs check --base origin/main
+          fi
       - run: pnpm test
         if: github.event_name == 'schedule' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (github.event.before == '' || github.event.before == '0000000000000000000000000000000000000000'))
         env: { QC_REQUIRE_CHROME: "1" }
