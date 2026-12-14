@@ -15,7 +15,6 @@
     "node_modules/**"
   ],
   "files": {
-    "packages/qc-harness/src/cli/check.mjs": 1096,
     "packages/qc-harness/src/cli/codex-implement.test.mjs": 2401,
     "packages/qc-harness/src/cli/comment-watch.test.mjs": 972,
     "packages/qc-harness/src/cli/commit-guard.test.mjs": 809,
