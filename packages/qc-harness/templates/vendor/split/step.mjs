@@ -304,7 +304,11 @@ function moduleExportsSet(sourceFile) {
 
 export function step(root, rawConfig, options) {
   const { option, group: groupName, base, issue, target: targetName } = normalizeInput(options);
-  const config = targetName !== undefined || rawConfig.targets ? resolveTarget(rawConfig, targetName) : { ...rawConfig, target: null };
+  const config = rawConfig.targets
+    ? resolveTarget(rawConfig, targetName)
+    : targetName !== undefined && rawConfig.target !== targetName
+      ? resolveTarget(rawConfig, targetName)
+      : { ...rawConfig, target: rawConfig.target ?? null };
 
   // Checks before any change. Each one exits 2 with the reason.
   const needsIssue = Object.values(config.commitMessages).some((message) => message.includes("{issue}"));
@@ -530,8 +534,7 @@ if (isMain(import.meta.url)) {
     try {
       const root = process.cwd();
       const parsed = parseArgs(process.argv.slice(2));
-      const config = resolveTarget(loadConfig(root), parsed.target);
-      const result = step(root, config, parsed);
+      const result = step(root, loadConfig(root), parsed);
       process.stdout.write(result.spec + "\n" + result.commits.map((sha) => sha.slice(0, 7)).join(" ") + "\n");
       return 0;
     } catch (error) {
