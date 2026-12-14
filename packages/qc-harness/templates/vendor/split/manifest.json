@@ -6,7 +6,6 @@
     { "from": "step.mjs", "to": "script/split/step.mjs" },
     { "from": "verify.mjs", "to": "script/split/verify.mjs" },
     { "from": "verify-module.mjs", "to": "script/split/verify-module.mjs" },
-    { "from": "define-methods.ts", "to": "server/storage/define-methods.ts" },
     { "to": "split.config.json", "repoOwned": true }
   ]
 }

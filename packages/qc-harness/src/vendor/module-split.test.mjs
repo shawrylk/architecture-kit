@@ -39,6 +39,8 @@ function moduleRepo(t) {
     say: (line) => out.push(line),
   });
   assert.equal(status, 0, out.join("\n"));
+  // Module mode vendors no class helper. Only the split-class pack writes it.
+  assert.ok(!existsSync(path.join(root, "server/storage/define-methods.ts")));
   git(root, "init", "-q", "-b", "main");
   git(root, "config", "user.name", "Test");
   git(root, "config", "user.email", "test@example.com");

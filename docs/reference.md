@@ -132,7 +132,12 @@ qc vendor split
 The command writes these files:
 
 - `script/split/lib.mjs`, `census.mjs`, `plan.mjs`, `step.mjs`, `verify.mjs` and `verify-module.mjs`.
-- `server/storage/define-methods.ts`, the helper that class mode calls.
+
+Class mode also needs the `split-class` pack. It writes `server/storage/define-methods.ts`, the helper that class mode calls. Module mode does not need it.
+
+```bash
+qc vendor split split-class
+```
 
 It does not write `split.config.json`. The repository owns that file.
 

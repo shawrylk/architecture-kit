@@ -1,0 +1,5 @@
+{
+  "files": [
+    { "from": "define-methods.ts", "to": "server/storage/define-methods.ts" }
+  ]
+}

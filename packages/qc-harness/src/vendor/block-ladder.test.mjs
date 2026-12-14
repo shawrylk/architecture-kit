@@ -56,7 +56,7 @@ function splitRepo(t) {
   git(root, "config", "user.email", "test@example.com");
   appendFileSync(path.join(root, ".git/info/exclude"), "node_modules\n");
   symlinkSync(NODE_MODULES, path.join(root, "node_modules"), "junction");
-  assert.equal(qc(root, "vendor", "size", "split").code, 0);
+  assert.equal(qc(root, "vendor", "size", "split", "split-class").code, 0);
   commitAll(root, "init");
   return root;
 }
