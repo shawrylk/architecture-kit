@@ -1,0 +1,30 @@
+{
+  "limit": 800,
+  "include": [
+    "**/*.ts",
+    "**/*.tsx",
+    "**/*.mts",
+    "**/*.mjs",
+    "**/*.dart"
+  ],
+  "exclude": [
+    "**/*.d.ts",
+    "**/*.g.dart",
+    "**/*.freezed.dart",
+    "**/generated/**",
+    "node_modules/**"
+  ],
+  "files": {
+    "packages/qc-harness/src/cli/check.mjs": 1096,
+    "packages/qc-harness/src/cli/codex-implement.test.mjs": 2401,
+    "packages/qc-harness/src/cli/comment-watch.test.mjs": 972,
+    "packages/qc-harness/src/cli/commit-guard.test.mjs": 809,
+    "packages/qc-harness/src/cli/fleet-node.test.mjs": 1555,
+    "packages/qc-harness/src/cli/merge-guard.test.mjs": 1283,
+    "packages/qc-harness/src/config.mjs": 855,
+    "packages/qc-harness/src/eslint/rules.test.mjs": 1135,
+    "packages/qc-harness/src/gates/tenant-predicate.mjs": 918,
+    "packages/qc-harness/src/gates/tenant-predicate.test.mjs": 899,
+    "packages/qc-harness/src/vendor/split.test.mjs": 1648
+  }
+}

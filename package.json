@@ -7,6 +7,9 @@
     "node": ">=22"
   },
   "scripts": {
-    "test": "pnpm --filter architecture-harness test"
+    "test": "pnpm --filter architecture-harness test",
+    "size:check": "node script/size-ratchet.mjs check --base origin/main",
+    "size:baseline": "node script/size-ratchet.mjs baseline --base origin/main",
+    "kit:drift": "pnpm dlx --package=architecture-harness@0.36.0 qc vendor --check size"
   }
 }
