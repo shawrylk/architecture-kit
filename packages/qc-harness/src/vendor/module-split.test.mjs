@@ -20,7 +20,8 @@ import { runVendor } from "../cli/vendor.mjs";
 import { census } from "../../templates/vendor/split/census.mjs";
 import { formatPlan, plan } from "../../templates/vendor/split/plan.mjs";
 import { step } from "../../templates/vendor/split/step.mjs";
-import { SplitInputError, git, loadConfig, resolveTarget } from "../../templates/vendor/split/lib.mjs";
+import { SplitInputError, closureOf, git, identifiersOf, loadConfig, resolveTarget } from "../../templates/vendor/split/lib.mjs";
+import { Project } from "ts-morph";
 
 const FIXTURE_DIR = fileURLToPath(new URL("./fixtures/module-app", import.meta.url));
 const TEMPLATES_DIR = fileURLToPath(new URL("../../templates/vendor", import.meta.url));
@@ -363,3 +364,17 @@ for (const entry of MODULE_DEFECTS) {
     assert.equal(worktrees(root).length, 1);
   });
 }
+
+test("MJ1 a name that only a JSDoc type uses is in the closure, so plan refuses what C4 refuses", () => {
+  const project = new Project({ useInMemoryFileSystem: true, compilerOptions: { allowJs: true } });
+  const source = project.createSourceFile("/m.mjs", [
+    "export function aliasMap(text) { return new Map([[text, text]]); }",
+    "/** @param {{aliases?: ReturnType<typeof aliasMap>}} options */",
+    "export function resolve(options) { return options; }",
+    "",
+  ].join("\n"));
+  const tops = new Map(source.getStatements().map((statement) => [statement.getFunctions?.()[0]?.getName?.() ?? statement.getName?.(), statement]));
+  const resolve = tops.get("resolve");
+  assert.ok(identifiersOf(resolve).has("aliasMap"), "the JSDoc type names aliasMap");
+  assert.equal(closureOf(["resolve"], tops, ["aliasMap"]).stopHit?.uses, "aliasMap");
+});

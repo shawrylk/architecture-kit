@@ -243,13 +243,13 @@ function isPropertyNameIdentifier(node) {
   return false;
 }
 
+// getDescendantsOfKind also reads JSDoc types, as check C4 does. forEachDescendant skips JSDoc,
+// so a closure missed a name that only a JSDoc type uses, and C4 then refused the step.
 export function identifiersOf(statement) {
   const names = new Set();
-  statement.forEachDescendant((node) => {
-    if (Node.isIdentifier(node) && !isPropertyNameIdentifier(node)) {
-      names.add(node.getText());
-    }
-  });
+  for (const node of statement.getDescendantsOfKind(SyntaxKind.Identifier)) {
+    if (!isPropertyNameIdentifier(node)) names.add(node.getText());
+  }
   return names;
 }
 
