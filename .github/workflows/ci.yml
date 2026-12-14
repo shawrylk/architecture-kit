@@ -142,7 +142,11 @@ jobs:
           SPLIT_FULL_TESTS: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') && '1' || '0' }}
         run: node script/split/verify.mjs --base origin/main
       - run: pnpm test
-        if: github.event_name == 'schedule' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'full-ci')) || (github.event_name == 'push' && (github.event.before == '' || github.event.before == '0000000000000000000000000000000000000000'))
+        if: github.event_name == 'schedule' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (github.event.before == '' || github.event.before == '0000000000000000000000000000000000000000'))
+        env: { QC_REQUIRE_CHROME: "1" }
+      - name: the full suite for a split step
+        if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'full-ci')
+        run: pnpm test
         env: { QC_REQUIRE_CHROME: "1" }
 
       # The kit must still be able to set up a repository from nothing.
