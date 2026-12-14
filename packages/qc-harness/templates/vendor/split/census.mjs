@@ -1,7 +1,20 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { Node, Project } from "ts-morph";
-import { SplitInputError, importTable, instanceName, isMain, loadConfig, runMain, sourceSha256, topLevel } from "./lib.mjs";
+import {
+  SplitInputError,
+  declNames,
+  importTable,
+  instanceName,
+  isDefaultExport,
+  isMain,
+  loadConfig,
+  parseTargetFlag,
+  resolveTarget,
+  runMain,
+  sourceSha256,
+  topLevel,
+} from "./lib.mjs";
 
 export const CENSUS_FILE = ".split/split-census.json";
 const SKIPPED_DIRS = new Set(["node_modules", ".git", ".split"]);
@@ -44,8 +57,12 @@ export function openSource(root, config) {
     throw new SplitInputError(`${config.file}: file not found in ${root}`);
   }
   const text = readFileSync(filePath, "utf8");
-  const project = new Project({ skipAddingFilesFromTsConfig: true });
+  const options = config.mode === "module" ? { compilerOptions: { allowJs: true, checkJs: false }, skipAddingFilesFromTsConfig: true } : { skipAddingFilesFromTsConfig: true };
+  const project = new Project(options);
   const sourceFile = project.createSourceFile(filePath, text, { overwrite: true });
+  if (config.mode === "module") {
+    return { sourceFile, cls: null, text };
+  }
   const cls = sourceFile.getClass(config.className);
   if (!cls) {
     throw new SplitInputError(`${config.file}: class ${config.className} not found`);
@@ -145,7 +162,87 @@ function usesOf(member) {
   return uses;
 }
 
+function statementKind(statement) {
+  if (Node.isFunctionDeclaration(statement)) return "function";
+  if (Node.isVariableStatement(statement)) return "variable";
+  if (Node.isClassDeclaration(statement)) return "class";
+  return statement.getKindName();
+}
+
+function censusModule(root, config) {
+  const { sourceFile, text } = openSource(root, config);
+  const hash = sourceSha256(root, config.file, text);
+  const tops = topLevel(sourceFile);
+  const separateExports = new Set();
+  for (const statement of sourceFile.getStatements()) {
+    if (!Node.isExportDeclaration(statement) || statement.hasModuleSpecifier()) continue;
+    for (const named of statement.getNamedExports()) separateExports.add(named.getNameNode().getText());
+  }
+  const declarations = [];
+  for (const statement of sourceFile.getStatements()) {
+    if (Node.isImportDeclaration(statement)) continue;
+    if (isDefaultExport(statement)) {
+      const names = declNames(statement);
+      const name = names.length > 0 ? names[0] : "default";
+      const span = lineSpan(statement);
+      const counts = identifierCounts(statement);
+      const helpers = [...counts.keys()]
+        .filter((local) => tops.has(local) && local !== name)
+        .sort((a, b) => tops.get(a).getPos() - tops.get(b).getPos());
+      declarations.push({
+        name,
+        kind: "export-default",
+        start: span.start,
+        end: span.end,
+        exported: true,
+        helpers,
+        refusal: "export default",
+      });
+      continue;
+    }
+    if (Node.isExportDeclaration(statement)) continue;
+    const names = declNames(statement);
+    if (names.length === 0) continue;
+    const span = lineSpan(statement);
+    const counts = identifierCounts(statement);
+    const exported = typeof statement.hasExportKeyword === "function" && statement.hasExportKeyword();
+    if (names.length > 1) {
+      const helpers = [...counts.keys()]
+        .filter((local) => tops.has(local) && !names.includes(local))
+        .sort((a, b) => tops.get(a).getPos() - tops.get(b).getPos());
+      declarations.push({
+        name: names.join(", "),
+        kind: "variable",
+        start: span.start,
+        end: span.end,
+        exported,
+        helpers,
+        refusal: "multiple declarators",
+      });
+      continue;
+    }
+    const name = names[0];
+    const helpers = [...counts.keys()]
+      .filter((local) => tops.has(local) && local !== name)
+      .sort((a, b) => tops.get(a).getPos() - tops.get(b).getPos());
+    let refusal = null;
+    if (config.stop.includes(name)) refusal = "stop name";
+    else if (separateExports.has(name)) refusal = "separate export";
+    declarations.push({
+      name,
+      kind: statementKind(statement),
+      start: span.start,
+      end: span.end,
+      exported,
+      helpers,
+      refusal,
+    });
+  }
+  return { version: 1, mode: "module", target: config.target ?? null, file: config.file, sourceSha256: hash, declarations };
+}
+
 export function census(root, config) {
+  if (config.mode === "module") return censusModule(root, config);
   const { sourceFile, cls, text } = openSource(root, config);
   const hash = sourceSha256(root, config.file, text);
   const tops = topLevel(sourceFile);
@@ -195,12 +292,16 @@ export function census(root, config) {
 if (isMain(import.meta.url)) {
   await runMain(() => {
     const root = process.cwd();
-    const result = census(root, loadConfig(root));
+    const targetName = parseTargetFlag(process.argv.slice(2), "usage: node census.mjs [--target <name>]");
+    const config = resolveTarget(loadConfig(root), targetName);
+    const result = census(root, config);
     const target = path.join(root, CENSUS_FILE);
     mkdirSync(path.dirname(target), { recursive: true });
     writeFileSync(target, JSON.stringify(result, null, 2) + "\n");
-    const refused = result.methods.filter((method) => method.refusal !== null).length;
-    process.stdout.write(`${CENSUS_FILE}: ${result.methods.length} methods, ${refused} refused\n`);
+    const entries = result.mode === "module" ? result.declarations : result.methods;
+    const label = result.mode === "module" ? "declarations" : "methods";
+    const refused = entries.filter((entry) => entry.refusal !== null).length;
+    process.stdout.write(`${CENSUS_FILE}: ${entries.length} ${label}, ${refused} refused\n`);
     return 0;
   });
 }
