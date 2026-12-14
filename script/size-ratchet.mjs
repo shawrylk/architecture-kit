@@ -1,4 +1,4 @@
-// Vendored from architecture-harness 0.36.0 (templates/vendor/size/size-ratchet.mjs). Do not edit. Check with: pnpm kit:drift
+// Vendored from architecture-harness 0.37.0 (templates/vendor/size/size-ratchet.mjs). Do not edit. Check with: pnpm kit:drift
 import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, lstatSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
