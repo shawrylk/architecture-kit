@@ -6,8 +6,10 @@ import { fileURLToPath } from "node:url";
 import { Node, ts, SyntaxKind } from "ts-morph";
 
 const CONFIG_FILE = "split.config.json";
-const STRING_KEYS = ["file", "className", "targetDir", "defineHelper", "routeGlob", "stepsDir", "sizeScript"];
-const STRING_ARRAY_KEYS = ["stop", "schemaModules", "alsoAllowed"];
+const CLASS_STRING_KEYS = ["file", "className", "targetDir", "defineHelper", "routeGlob"];
+const CLASS_ARRAY_KEYS = ["stop", "schemaModules"];
+const MODULE_FORBIDDEN = ["className", "defineHelper", "schemaModules", "routeGlob"];
+const SHARED_STRING_KEYS = ["stepsDir", "sizeScript"];
 
 export class SplitInputError extends Error {
   constructor(message, options) {
@@ -19,6 +21,62 @@ export class SplitInputError extends Error {
 const isPlainObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const isNonEmptyString = (value) => typeof value === "string" && value.length > 0;
 const isStringArray = (value) => Array.isArray(value) && value.every((item) => typeof item === "string");
+
+function parseTargetEntry(data, prefix, sharedTsconfig, problems) {
+  const mode = data.mode ?? "class";
+  if (mode !== "class" && mode !== "module") {
+    problems.push(`${prefix}mode must be "class" or "module"`);
+    return null;
+  }
+  if (mode === "module") {
+    for (const key of MODULE_FORBIDDEN) {
+      if (data[key] !== undefined) problems.push(`${prefix}${key} is forbidden in module mode`);
+    }
+    for (const key of ["file", "targetDir"]) {
+      if (!isNonEmptyString(data[key])) problems.push(`${prefix}${key} must be a non-empty string`);
+    }
+    if (!isStringArray(data.stop)) problems.push(`${prefix}stop must be an array of strings`);
+    return {
+      mode: "module",
+      file: data.file,
+      targetDir: data.targetDir,
+      stop: Array.isArray(data.stop) ? [...data.stop] : [],
+      tsconfig: sharedTsconfig === undefined ? null : sharedTsconfig,
+    };
+  }
+  for (const key of CLASS_STRING_KEYS) {
+    if (!isNonEmptyString(data[key])) problems.push(`${prefix}${key} must be a non-empty string`);
+  }
+  for (const key of CLASS_ARRAY_KEYS) {
+    if (!isStringArray(data[key])) problems.push(`${prefix}${key} must be an array of strings`);
+  }
+  return {
+    mode: "class",
+    file: data.file,
+    className: data.className,
+    stop: Array.isArray(data.stop) ? [...data.stop] : [],
+    targetDir: data.targetDir,
+    defineHelper: data.defineHelper,
+    schemaModules: Array.isArray(data.schemaModules) ? [...data.schemaModules] : [],
+    routeGlob: data.routeGlob,
+    tsconfig: sharedTsconfig === undefined ? "tsconfig.json" : sharedTsconfig,
+  };
+}
+
+function parseCommitMessages(data, hasClass, problems) {
+  if (!isPlainObject(data)) {
+    problems.push(hasClass ? "commitMessages must be an object with rewrite and move strings" : "commitMessages must be an object with a move string");
+    return null;
+  }
+  if (hasClass) {
+    if (!isNonEmptyString(data.rewrite)) problems.push("commitMessages.rewrite must be a non-empty string");
+    if (!isNonEmptyString(data.move)) problems.push("commitMessages.move must be a non-empty string");
+    return { rewrite: data.rewrite, move: data.move };
+  }
+  if (data.rewrite !== undefined) problems.push("commitMessages.rewrite is forbidden in module mode");
+  if (!isNonEmptyString(data.move)) problems.push("commitMessages.move must be a non-empty string");
+  return { move: data.move };
+}
 
 export function loadConfig(root) {
   const filePath = path.join(root, CONFIG_FILE);
@@ -35,37 +93,83 @@ export function loadConfig(root) {
     throw new SplitInputError(`${CONFIG_FILE}: must be a JSON object`);
   }
   const problems = [];
-  for (const key of STRING_KEYS) {
+  for (const key of SHARED_STRING_KEYS) {
     if (!isNonEmptyString(data[key])) problems.push(`${key} must be a non-empty string`);
   }
-  for (const key of STRING_ARRAY_KEYS) {
-    if (!isStringArray(data[key])) problems.push(`${key} must be an array of strings`);
+  if (!isStringArray(data.alsoAllowed)) problems.push("alsoAllowed must be an array of strings");
+  let sharedTsconfig;
+  if ("tsconfig" in data) {
+    if (data.tsconfig !== null && !isNonEmptyString(data.tsconfig)) {
+      problems.push("tsconfig must be null or a non-empty string");
+    } else {
+      sharedTsconfig = data.tsconfig;
+    }
   }
-  if (!isPlainObject(data.commitMessages)) {
-    problems.push("commitMessages must be an object with rewrite and move strings");
-  } else {
-    if (!isNonEmptyString(data.commitMessages.rewrite)) problems.push("commitMessages.rewrite must be a non-empty string");
-    if (!isNonEmptyString(data.commitMessages.move)) problems.push("commitMessages.move must be a non-empty string");
+  if (data.targets !== undefined && data.file !== undefined) {
+    problems.push("cannot set both file and targets");
   }
-  if (problems.length > 0) {
-    throw new SplitInputError(`${CONFIG_FILE}: ${problems.join("; ")}`);
+  if (data.targets !== undefined) {
+    if (!isPlainObject(data.targets) || Object.keys(data.targets).length === 0) {
+      problems.push("targets must be a non-empty object");
+    }
+    const targets = {};
+    if (isPlainObject(data.targets)) {
+      for (const [name, entry] of Object.entries(data.targets)) {
+        if (!isPlainObject(entry)) {
+          problems.push(`targets.${name} must be an object`);
+          continue;
+        }
+        const parsed = parseTargetEntry(entry, `targets.${name}.`, sharedTsconfig, problems);
+        if (parsed) targets[name] = parsed;
+      }
+    }
+    const hasClass = Object.values(targets).some((entry) => entry.mode === "class");
+    const commitMessages = parseCommitMessages(data.commitMessages, hasClass, problems);
+    if (problems.length > 0) throw new SplitInputError(`${CONFIG_FILE}: ${problems.join("; ")}`);
+    return {
+      stepsDir: data.stepsDir,
+      sizeScript: data.sizeScript,
+      alsoAllowed: [...data.alsoAllowed],
+      tsconfig: sharedTsconfig === undefined ? (hasClass ? "tsconfig.json" : null) : sharedTsconfig,
+      commitMessages,
+      targets,
+    };
   }
+  const target = parseTargetEntry(data, "", sharedTsconfig, problems);
+  const commitMessages = parseCommitMessages(data.commitMessages, (target?.mode ?? "class") === "class", problems);
+  if (problems.length > 0) throw new SplitInputError(`${CONFIG_FILE}: ${problems.join("; ")}`);
   return {
-    file: data.file,
-    className: data.className,
-    stop: [...data.stop],
-    targetDir: data.targetDir,
-    defineHelper: data.defineHelper,
-    schemaModules: [...data.schemaModules],
-    routeGlob: data.routeGlob,
+    ...target,
     stepsDir: data.stepsDir,
     sizeScript: data.sizeScript,
     alsoAllowed: [...data.alsoAllowed],
-    commitMessages: {
-      rewrite: data.commitMessages.rewrite,
-      move: data.commitMessages.move,
-    },
+    commitMessages,
   };
+}
+
+export function resolveTarget(config, targetName) {
+  if (config.targets) {
+    const keys = Object.keys(config.targets);
+    let picked = targetName;
+    if (picked === undefined) {
+      if (keys.length === 1) picked = keys[0];
+      else throw new SplitInputError(`--target <name> is required. Known targets: ${keys.join(", ")}`);
+    }
+    const entry = config.targets[picked];
+    if (!entry) throw new SplitInputError(`unknown target ${picked}. Known targets: ${keys.join(", ")}`);
+    return {
+      ...entry,
+      target: picked,
+      stepsDir: config.stepsDir,
+      sizeScript: config.sizeScript,
+      alsoAllowed: [...config.alsoAllowed],
+      commitMessages: config.commitMessages,
+    };
+  }
+  if (targetName !== undefined) {
+    throw new SplitInputError(`${CONFIG_FILE} has no targets map; remove --target`);
+  }
+  return { ...config, target: null };
 }
 
 export const lf = (value) => value.replace(/\r\n/g, "\n");
@@ -101,11 +205,31 @@ export function declName(statement) {
   return typeof statement.getName === "function" ? statement.getName() : undefined;
 }
 
+// Returns every top-level binding name declared by a statement.
+export function declNames(statement) {
+  if (Node.isVariableStatement(statement)) {
+    return statement.getDeclarations().map((decl) => decl.getName()).filter(Boolean);
+  }
+  const name = typeof statement.getName === "function" ? statement.getName() : undefined;
+  return name ? [name] : [];
+}
+
+// Reports whether a top-level statement uses any export default form.
+export function isDefaultExport(statement) {
+  if (Node.isExportAssignment(statement) && !statement.isExportEquals()) return true;
+  if (typeof statement.isDefaultExport === "function" && statement.isDefaultExport()) return true;
+  if (Node.isExportDeclaration(statement)) {
+    return statement
+      .getNamedExports()
+      .some((named) => (named.getAliasNode() ?? named.getNameNode()).getText() === "default");
+  }
+  return false;
+}
+
 export function topLevel(sourceFile) {
   const map = new Map();
   for (const statement of sourceFile.getStatements()) {
-    const name = declName(statement);
-    if (name) map.set(name, statement);
+    for (const name of declNames(statement)) map.set(name, statement);
   }
   return map;
 }
@@ -218,6 +342,22 @@ export function kebab(name) {
   return name.replace(/(?!^)([A-Z])/g, "-$1").toLowerCase();
 }
 
+// Converts identifiers, acronyms, and SCREAMING_SNAKE names to kebab-case file stems.
+export function moduleKebab(name) {
+  return name
+    .replace(/([a-z0-9])([A-Z])/g, "$1-$2")
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1-$2")
+    .replace(/_/g, "-")
+    .toLowerCase();
+}
+
+// Checks whether a relative specifier under fileDir resolves to the target file path.
+export function resolvesToHome(fileDir, spec, home) {
+  if (!spec.startsWith(".")) return false;
+  const resolved = path.posix.join(fileDir, spec);
+  return resolved === home || (home.endsWith(".ts") && resolved + ".ts" === home);
+}
+
 export function camel(name) {
   return name.replace(/-([a-zA-Z0-9])/g, (_, ch) => ch.toUpperCase());
 }
@@ -283,6 +423,21 @@ export function isMain(metaUrl) {
   } catch {
     return false;
   }
+}
+
+// Parses an optional --target <name> flag for census and plan CLIs.
+export function parseTargetFlag(argv, usage) {
+  let target;
+  for (let i = 0; i < argv.length; i += 1) {
+    if (argv[i] === "--target") {
+      if (i + 1 >= argv.length) throw new SplitInputError(`--target needs a value. ${usage}`);
+      target = argv[i + 1];
+      i += 1;
+    } else {
+      throw new SplitInputError(`unknown flag ${argv[i]}. ${usage}`);
+    }
+  }
+  return target;
 }
 
 export async function runMain(fn) {

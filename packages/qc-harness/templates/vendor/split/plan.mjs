@@ -1,12 +1,28 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { SplitInputError, closureOf, git, importTable, isMain, kebab, loadConfig, runMain, sourceSha256, toIdentifier, topLevel } from "./lib.mjs";
+import {
+  SplitInputError,
+  closureOf,
+  git,
+  importTable,
+  isMain,
+  kebab,
+  loadConfig,
+  moduleKebab,
+  parseTargetFlag,
+  resolveTarget,
+  runMain,
+  sourceSha256,
+  toIdentifier,
+  topLevel,
+} from "./lib.mjs";
 import { CENSUS_FILE, identifierCounts, lineSpan, openSource, routeDirPrefix } from "./census.mjs";
 
 export const PLAN_FILE = ".split/split-plan.json";
 const BASELINE_FILE = "size-baseline.json";
 const DEFAULT_LIMIT = 800;
-const OPTIONS = ["T", "R"];
+const CLASS_OPTIONS = ["T", "R"];
+const MODULE_OPTIONS = ["E", "H"];
 
 function readLimit(root) {
   let raw;
@@ -58,9 +74,285 @@ function topEntry(entries, keyOf) {
   return best === null ? null : keyOf(best);
 }
 
+function sortRefused(refused, nameKey) {
+  const seen = new Set();
+  return refused
+    .slice()
+    .sort((a, b) => a.start - b.start)
+    .filter((entry) => {
+      const id = JSON.stringify([entry.name, entry.reason]);
+      if (seen.has(id)) return false;
+      seen.add(id);
+      return true;
+    })
+    .map((entry) => ({ [nameKey]: entry.name, reason: entry.reason }));
+}
+
+function buildConnectedShared(items, namesOf, tops, stop, targetDir, kebabFn, ext, posOf, bySource) {
+  const seenCount = new Map();
+  for (const item of items) {
+    for (const name of namesOf(item)) seenCount.set(name, (seenCount.get(name) ?? 0) + 1);
+  }
+  const finalShared = new Set([...seenCount].filter(([, count]) => count > 1).map(([name]) => name));
+  const parent = new Map([...finalShared].map((name) => [name, name]));
+  const find = (name) => (parent.get(name) === name ? name : find(parent.get(name)));
+  for (const name of finalShared) {
+    for (const dep of closureOf([name], tops, stop).names) {
+      if (finalShared.has(dep)) parent.set(find(dep), find(name));
+    }
+  }
+  const components = new Map();
+  for (const name of finalShared) {
+    const top = find(name);
+    if (!components.has(top)) components.set(top, []);
+    components.get(top).push(name);
+  }
+  const seenTargets = new Set();
+  const shared = [...components.values()]
+    .map((names) => bySource(names))
+    .sort((a, b) => posOf(a[0]) - posOf(b[0]))
+    .map((closure) => {
+      const target = `${targetDir}/shared/${kebabFn(closure[0])}${ext}`;
+      if (seenTargets.has(target)) {
+        throw new SplitInputError(`shared helper file collision at ${target}`);
+      }
+      seenTargets.add(target);
+      return {
+        closure,
+        groups: items
+          .filter((item) => closure.some((name) => namesOf(item).has(name)))
+          .map((item) => item.name)
+          .sort(),
+        target,
+      };
+    });
+  return { finalShared, shared };
+}
+
+function planModule(root, config, censusData) {
+  if (censusData.mode !== "module") {
+    throw new SplitInputError("census mode mismatch. Run split:census again.");
+  }
+  const { sourceFile, text } = openSource(root, config);
+  if (censusData.file !== config.file || censusData.sourceSha256 !== sourceSha256(root, config.file, text)) {
+    throw new SplitInputError(`${config.file}: changed since the census. Run split:census again.`);
+  }
+  const limit = readLimit(root);
+  const tops = topLevel(sourceFile);
+  const imports = importTable(sourceFile);
+  const ext = path.posix.extname(config.file);
+  const stem = path.posix.basename(config.file, ext);
+  const posOf = (name) => tops.get(name).getPos();
+  const bySource = (names) => [...names].sort((a, b) => posOf(a) - posOf(b));
+  const idCache = new Map();
+  const idsOf = (name) => {
+    if (!idCache.has(name)) idCache.set(name, identifierCounts(tops.get(name)));
+    return idCache.get(name);
+  };
+  const sharedAmong = (sets) => {
+    const counts = new Map();
+    for (const set of sets) for (const name of set) counts.set(name, (counts.get(name) ?? 0) + 1);
+    return new Set([...counts].filter(([, count]) => count > 1).map(([name]) => name));
+  };
+  const linesOf = (names, shared) => {
+    const own = bySource(names.filter((name) => !shared.has(name)));
+    let total = 0;
+    const used = new Set();
+    for (const name of own) {
+      const span = lineSpan(tops.get(name));
+      total += span.end - span.start + 1;
+      for (const local of idsOf(name).keys()) {
+        if (imports.has(local) || shared.has(local)) used.add(local);
+      }
+    }
+    return total + (used.size > 0 ? used.size + 1 : 0) + Math.max(0, own.length - 1);
+  };
+
+  const baseRefused = censusData.declarations
+    .filter((decl) => decl.refusal !== null)
+    .map((decl) => ({ name: decl.name, reason: decl.refusal, start: decl.start }));
+  const refusedNames = censusData.declarations
+    .filter((decl) => decl.refusal !== null)
+    .flatMap((decl) => decl.name.split(", ").map((part) => part.trim()));
+  const usable = censusData.declarations.filter((decl) => decl.refusal === null);
+  for (const decl of usable) {
+    if (!tops.has(decl.name)) {
+      throw new SplitInputError(`${config.file}: declaration ${decl.name} not found. Run split:census again.`);
+    }
+  }
+
+  const buildOptionE = () => {
+    const exportsList = usable.filter((decl) => decl.exported);
+    const exportNames = exportsList.map((decl) => decl.name);
+    const refused = [...baseRefused];
+    let candidates = [];
+    for (const decl of exportsList) {
+      const others = exportNames.filter((name) => name !== decl.name);
+      const closure = closureOf([decl.name], tops, [...config.stop, ...others, ...refusedNames]);
+      if (closure.stopHit) {
+        refused.push({ name: decl.name, reason: `closure reaches ${closure.stopHit.uses}`, start: decl.start });
+      } else {
+        candidates.push({ name: moduleKebab(decl.name), seed: decl.name, closure, start: decl.start });
+      }
+    }
+    let changed = true;
+    while (changed) {
+      changed = false;
+      const sharedSet = sharedAmong(candidates.map((item) => new Set(item.closure.names)));
+      const kept = [];
+      for (const item of candidates) {
+        const lines = linesOf(item.closure.names, sharedSet);
+        if (lines > limit) {
+          refused.push({ name: item.seed, reason: `exceeds limit (${lines} > ${limit}); use Option H`, start: item.start });
+          changed = true;
+        } else {
+          kept.push(item);
+        }
+      }
+      candidates = kept;
+    }
+    const seenFiles = new Map();
+    for (const item of candidates) {
+      const earlier = seenFiles.get(item.name);
+      if (earlier) {
+        throw new SplitInputError(`option E: exports ${earlier} and ${item.seed} map to the same file ${item.name}${ext}`);
+      }
+      seenFiles.set(item.name, item.seed);
+    }
+    const { finalShared, shared } = buildConnectedShared(
+      candidates,
+      (item) => new Set(item.closure.names),
+      tops,
+      [...config.stop, ...refusedNames],
+      config.targetDir,
+      moduleKebab,
+      ext,
+      posOf,
+      bySource,
+    );
+    const groups = candidates.map((item) => ({
+      name: item.name,
+      seeds: [item.seed],
+      declarations: bySource(item.closure.names.filter((name) => !finalShared.has(name))),
+      lines: linesOf(item.closure.names, finalShared),
+      target: `${config.targetDir}/${item.name}${ext}`,
+      helpers: bySource(item.closure.names.filter((name) => name !== item.seed)),
+    }));
+    return { groups, shared, refused: sortRefused(refused, "declaration") };
+  };
+
+  const buildOptionH = () => {
+    const nonExported = usable.filter((decl) => !decl.exported);
+    const nonExportedSet = new Set(nonExported.map((decl) => decl.name));
+    const exportedNames = censusData.declarations
+      .filter((decl) => decl.exported)
+      .flatMap((decl) => decl.name.split(", ").map((part) => part.trim()));
+    const referenced = new Set();
+    for (const decl of nonExported) {
+      for (const helper of decl.helpers) {
+        if (helper !== decl.name && nonExportedSet.has(helper)) referenced.add(helper);
+      }
+    }
+    const roots = nonExported.filter((decl) => !referenced.has(decl.name));
+    const stopH = [...config.stop, ...exportedNames, ...refusedNames];
+    const visited = new Set();
+    for (const rootDecl of roots) {
+      for (const name of closureOf([rootDecl.name], tops, stopH).names) visited.add(name);
+    }
+    for (const decl of nonExported) {
+      if (visited.has(decl.name)) continue;
+      roots.push(decl);
+      for (const name of closureOf([decl.name], tops, stopH).names) visited.add(name);
+    }
+    roots.sort((a, b) => a.start - b.start);
+
+    const refused = [...baseRefused];
+    let safeRoots = [];
+    for (const rootDecl of roots) {
+      const closure = closureOf([rootDecl.name], tops, stopH);
+      if (closure.stopHit) {
+        refused.push({ name: rootDecl.name, reason: `closure reaches ${closure.stopHit.uses}`, start: rootDecl.start });
+      } else {
+        safeRoots.push({ root: rootDecl, closure });
+      }
+    }
+    let changed = true;
+    while (changed) {
+      changed = false;
+      const sharedSet = sharedAmong(safeRoots.map((item) => new Set(item.closure.names)));
+      const kept = [];
+      for (const item of safeRoots) {
+        const lines = linesOf(item.closure.names, sharedSet);
+        if (lines > limit) {
+          refused.push({ name: item.root.name, reason: `exceeds limit (${lines} > ${limit})`, start: item.root.start });
+          changed = true;
+        } else {
+          kept.push(item);
+        }
+      }
+      safeRoots = kept;
+    }
+    const rootShared = sharedAmong(safeRoots.map((item) => new Set(item.closure.names)));
+    const combinedNames = (list) => bySource(new Set(list.flatMap((item) => item.closure.names)));
+    const parts = [];
+    let current = [];
+    for (const item of safeRoots) {
+      if (current.length > 0 && linesOf(combinedNames([...current, item]), rootShared) > limit) {
+        parts.push(current);
+        current = [];
+      }
+      current.push(item);
+    }
+    if (current.length > 0) parts.push(current);
+
+    const namedParts = parts.map((items, index) => ({
+      name: parts.length === 1 ? `${stem}-helpers` : `${stem}-helpers-${partSuffix(index)}`,
+      items,
+      names: combinedNames(items),
+    }));
+    const { finalShared, shared } = buildConnectedShared(
+      namedParts,
+      (part) => new Set(part.names),
+      tops,
+      stopH,
+      config.targetDir,
+      moduleKebab,
+      ext,
+      posOf,
+      bySource,
+    );
+    const groups = namedParts.map((part) => {
+      const rootNames = new Set(part.items.map((item) => item.root.name));
+      return {
+        name: part.name,
+        seeds: part.items.map((item) => item.root.name),
+        declarations: bySource(part.names.filter((name) => !finalShared.has(name))),
+        lines: linesOf(part.names, finalShared),
+        target: `${config.targetDir}/${part.name}${ext}`,
+        helpers: bySource(part.names.filter((name) => !rootNames.has(name))),
+      };
+    });
+    return { groups, shared, refused: sortRefused(refused, "declaration") };
+  };
+
+  return {
+    version: 1,
+    mode: "module",
+    target: config.target ?? null,
+    file: config.file,
+    sourceSha256: censusData.sourceSha256,
+    limit,
+    options: { E: buildOptionE(), H: buildOptionH() },
+  };
+}
+
 export function plan(root, config, censusData) {
   if (censusData?.version !== 1) {
     throw new SplitInputError("census: unknown version. Run split:census again.");
+  }
+  if (config.mode === "module") return planModule(root, config, censusData);
+  if (censusData.mode === "module") {
+    throw new SplitInputError("census mode mismatch. Run split:census again.");
   }
   const { sourceFile, cls, text } = openSource(root, config);
   if (censusData.file !== config.file || censusData.sourceSha256 !== sourceSha256(root, config.file, text)) {
@@ -238,7 +530,7 @@ export function plan(root, config, censusData) {
   };
 
   const options = {};
-  for (const option of OPTIONS) options[option] = buildOption(option);
+  for (const option of CLASS_OPTIONS) options[option] = buildOption(option);
   return { version: 1, sourceSha256: censusData.sourceSha256, limit, options };
 }
 
@@ -249,14 +541,17 @@ function table(rows) {
 
 export function formatPlan(planData) {
   const lines = [];
-  for (const option of OPTIONS) {
+  const optionKeys = planData.mode === "module" ? MODULE_OPTIONS : CLASS_OPTIONS;
+  const itemLabel = planData.mode === "module" ? "declarations" : "methods";
+  for (const option of optionKeys) {
     const { groups, shared, refused } = planData.options[option];
-    const rows = [["group", "methods", "lines", "shared helpers", "refused"]];
+    const rows = [["group", itemLabel, "lines", "shared helpers", "refused"]];
     for (const group of groups) {
+      const count = planData.mode === "module" ? group.declarations.length : group.methods.length;
       const sharedFiles = shared.filter((entry) => entry.groups.includes(group.name)).map((entry) => entry.target);
-      rows.push([group.name, group.methods.length, group.lines, sharedFiles.join(" ") || "-", "-"]);
+      rows.push([group.name, count, group.lines, sharedFiles.join(" ") || "-", "-"]);
     }
-    for (const entry of refused) rows.push(["(not offered)", entry.method, "-", "-", entry.reason]);
+    for (const entry of refused) rows.push(["(not offered)", entry.declaration ?? entry.method, "-", "-", entry.reason]);
     lines.push(`Option ${option} (limit ${planData.limit} lines)`, ...table(rows), "");
   }
   return lines.join("\n").trimEnd();
@@ -265,7 +560,8 @@ export function formatPlan(planData) {
 if (isMain(import.meta.url)) {
   await runMain(() => {
     const root = process.cwd();
-    const config = loadConfig(root);
+    const targetName = parseTargetFlag(process.argv.slice(2), "usage: node plan.mjs [--target <name>]");
+    const config = resolveTarget(loadConfig(root), targetName);
     const censusPath = path.join(root, CENSUS_FILE);
     if (!existsSync(censusPath)) {
       throw new SplitInputError(`${CENSUS_FILE}: not found. Run split:census first.`);

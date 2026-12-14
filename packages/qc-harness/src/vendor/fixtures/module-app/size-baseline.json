@@ -1,0 +1,6 @@
+{
+  "limit": 60,
+  "include": ["src/**/*.mjs"],
+  "exclude": [],
+  "files": {}
+}

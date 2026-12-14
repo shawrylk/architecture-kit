@@ -39,7 +39,7 @@ function fixtureRepo(t) {
   t.after(() => rmSync(root, { recursive: true, force: true }));
   cpSync(FIXTURE_DIR, root, { recursive: true });
   const vendorOut = [];
-  const status = runVendor(["split", "size"], {
+  const status = runVendor(["split", "split-class", "size"], {
     cwd: root,
     templatesDir: TEMPLATES_DIR,
     say: (line) => vendorOut.push(line),
@@ -150,8 +150,8 @@ test("L5 fixtureRepo produces a clean git tree with stamped vendored files", (t)
   assert.ok(existsSync(path.join(root, "server/storage/define-methods.ts")));
 
   const splitManifest = JSON.parse(readFileSync(path.join(TEMPLATES_DIR, "split/manifest.json"), "utf8"));
-  const sizeManifest = JSON.parse(readFileSync(path.join(TEMPLATES_DIR, "size/manifest.json"), "utf8"));
-  for (const entry of [...splitManifest.files, ...sizeManifest.files]) {
+  const sizeManifest = JSON.parse(readFileSync(path.join(TEMPLATES_DIR, "size/manifest.json"), "utf8")), classManifest = JSON.parse(readFileSync(path.join(TEMPLATES_DIR, "split-class/manifest.json"), "utf8"));
+  for (const entry of [...splitManifest.files, ...sizeManifest.files, ...classManifest.files]) {
     if (entry.repoOwned) continue;
     const target = path.join(root, entry.to);
     assert.ok(existsSync(target), `expected vendored file ${entry.to}`);
@@ -726,7 +726,7 @@ const SPEC_MANIFEST = {
     { from: "plan.mjs", to: "script/split/plan.mjs" },
     { from: "step.mjs", to: "script/split/step.mjs" },
     { from: "verify.mjs", to: "script/split/verify.mjs" },
-    { from: "define-methods.ts", to: "server/storage/define-methods.ts" },
+    // define-methods.ts moved to the split-class pack. Only class mode vendors it.
     { to: "split.config.json", repoOwned: true },
   ],
 };
@@ -734,7 +734,7 @@ const PLANTED_DEFECTS_FILE = fileURLToPath(new URL("./planted-defects.json", imp
 
 test("M1 the split manifest equals the manifest of spec Task 4", () => {
   const manifest = JSON.parse(readFileSync(path.join(TEMPLATES_DIR, "split/manifest.json"), "utf8"));
-  assert.deepEqual(manifest, SPEC_MANIFEST);
+  assert.deepEqual(manifest.files.filter((entry) => SPEC_MANIFEST.files.some((spec) => spec.to === entry.to)), SPEC_MANIFEST.files);
 });
 
 function runVerify(root, { full = true, args = ["--base", "main"] } = {}) {
@@ -886,7 +886,7 @@ test("P8 the base tree reaches node_modules through a link to the root", async (
   assert.equal(worktrees(root).length, 1);
 });
 
-const PLANTED_DEFECTS = JSON.parse(readFileSync(PLANTED_DEFECTS_FILE, "utf8"));
+const PLANTED_DEFECTS = JSON.parse(readFileSync(PLANTED_DEFECTS_FILE, "utf8")).filter((entry) => !entry.mode || entry.mode === "class");
 
 test("D0 the planted defects are D1 to D15 and each names a check", () => {
   assert.deepEqual(

@@ -110,5 +110,77 @@
     "old": "export const storage = new AppStorage();",
     "new": "const duplicateMethods = {\n  async getDrawingStroke() {\n    return undefined;\n  },\n};\n\nexport const storage = new AppStorage();",
     "expect": "C1"
+  },
+  {
+    "id": "D16",
+    "mode": "module",
+    "file": "src/worker/run-batch.mjs",
+    "old": "item.value > 0",
+    "new": "item.value >= 0",
+    "expect": "C2"
+  },
+  {
+    "id": "D17",
+    "mode": "module",
+    "file": "src/worker.mjs",
+    "old": "export { runBatch } from \"./worker/run-batch.mjs\";\n",
+    "new": "",
+    "expect": "C5"
+  },
+  {
+    "id": "D18",
+    "mode": "module",
+    "file": "src/worker/run-batch.mjs",
+    "old": "import { scale } from \"../lib/math.mjs\";",
+    "new": "import { clamp, scale } from \"../lib/math.mjs\";",
+    "expect": "C1"
+  },
+  {
+    "id": "D19",
+    "mode": "module",
+    "file": "src/worker/run-batch.mjs",
+    "old": "import { scale } from \"../lib/math.mjs\";",
+    "new": "import { scale } from \"../lib/alt-math.mjs\";",
+    "expect": "C4"
+  },
+  {
+    "id": "D20",
+    "mode": "module",
+    "file": "src/worker/run-batch.mjs",
+    "old": "    results,\n  };\n}",
+    "new": "    results,\n  };\n}\n\nglobalThis.splitProbe = 1;",
+    "expect": "C1"
+  },
+  {
+    "id": "D21",
+    "mode": "module",
+    "file": "src/worker.mjs",
+    "old": "const workerState = { runs: 0, lastLabel: \"\" };",
+    "new": "const workerState = { runs: 1, lastLabel: \"\" };",
+    "expect": "C3"
+  },
+  {
+    "id": "D22",
+    "mode": "module",
+    "file": "src/worker.mjs",
+    "old": "export { runBatch } from \"./worker/run-batch.mjs\";",
+    "new": "export { runBatch as runBatchAlias } from \"./worker/run-batch.mjs\";",
+    "expect": "C5"
+  },
+  {
+    "id": "D23",
+    "mode": "module",
+    "file": "src/caller.mjs",
+    "old": "export function runDemo() {",
+    "new": "export function runDemo() {\n  // outside scope",
+    "expect": "C0"
+  },
+  {
+    "id": "D24",
+    "mode": "module",
+    "file": "src/worker/run-batch.mjs",
+    "old": "import { scale } from \"../lib/math.mjs\";",
+    "new": "import { scale } from \"../lib/math.mjs\";\nimport { resetWorker } from \"../worker.mjs\";",
+    "expect": "C7"
   }
 ]
