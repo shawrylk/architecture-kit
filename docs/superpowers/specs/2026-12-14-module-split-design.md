@@ -296,8 +296,10 @@ All phases run inside `architecture-kit`.
 | Adding module-mode tests to `split.test.mjs` grows a 1648-line file | Fails `size:check` | Put new module-mode tests in a new file `packages/qc-harness/src/vendor/module-split.test.mjs` |
 | `kit:drift` in CI pins a released npm version | P2 waits for P1 release | Release the P1 kit version to npm before running P2 |
 
-### Open questions
+### Decisions on the open questions
 
-1. In Option `H`, must `plan.mjs` pack safe helper roots into one file up to `limit`, or use a smaller cap?
-2. Must `module` mode support named `export default function name()` declarations in version one, or refuse all `export default` forms?
-3. Must `verify.mjs` run `C6` (`node --check`) and `C7` (cycle check) itself when a repository has no `dependency-cruiser`?
+These answers close the open questions of the draft (2026-12-14).
+
+1. Option `H` packs the safe helper roots into parts. Each part stays at or under `limit`, and `plan.mjs` names the parts with its `partSuffix` rule.
+2. Version one refuses every `export default` form. The refusal names the declaration and the reason.
+3. `verify.mjs` runs `C6` (`node --check` on each new and changed file) and `C7` (an ESM import-cycle check) itself. It does not need `dependency-cruiser`.
