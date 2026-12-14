@@ -886,7 +886,7 @@ test("P8 the base tree reaches node_modules through a link to the root", async (
   assert.equal(worktrees(root).length, 1);
 });
 
-const PLANTED_DEFECTS = JSON.parse(readFileSync(PLANTED_DEFECTS_FILE, "utf8"));
+const PLANTED_DEFECTS = JSON.parse(readFileSync(PLANTED_DEFECTS_FILE, "utf8")).filter((entry) => !entry.mode || entry.mode === "class");
 
 test("D0 the planted defects are D1 to D15 and each names a check", () => {
   assert.deepEqual(

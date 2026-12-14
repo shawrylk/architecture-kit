@@ -1,0 +1,23 @@
+{
+  "stepsDir": "split-steps",
+  "sizeScript": "script/size-ratchet.mjs",
+  "alsoAllowed": [],
+  "tsconfig": null,
+  "commitMessages": {
+    "move": "split({target}): move {group} to {targetDir} ({spec})"
+  },
+  "targets": {
+    "worker": {
+      "mode": "module",
+      "file": "src/worker.mjs",
+      "targetDir": "src/worker",
+      "stop": ["workerState"]
+    },
+    "helpers": {
+      "mode": "module",
+      "file": "src/helpers.mjs",
+      "targetDir": "src/helpers",
+      "stop": []
+    }
+  }
+}
