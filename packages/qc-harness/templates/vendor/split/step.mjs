@@ -7,19 +7,22 @@ import { PLAN_FILE } from "./plan.mjs";
 import {
   SplitInputError,
   closureOf,
+  declNames,
   git,
   headText,
   identifiersOf,
   importTable,
+  isDefaultExport,
   isMain,
   loadConfig,
+  resolveTarget,
   runMain,
   sha256,
   topLevel,
 } from "./lib.mjs";
 
 const CHECK_PREFIX = "split:step";
-const USAGE = "usage: node step.mjs <option> <group> --issue <n> --base <ref>";
+const USAGE = "usage: node step.mjs <option> <group> [--target <name>] [--issue <n>] --base <ref>";
 const SIZE_BASELINE = "size-baseline.json";
 const ESLINT_LINE = "// eslint-disable-next-line @typescript-eslint/no-unsafe-declaration-merging";
 
@@ -62,7 +65,13 @@ function ensureDir(root, relDir, createdDirs) {
 }
 
 function fillMessage(template, values) {
-  return template.replace(/\{(group|spec|issue)\}/g, (_, key) => values[key]);
+  return template.replace(/\{(group|spec|issue|target|targetDir)\}/g, (_, key) => values[key]);
+}
+
+function specRelative(fromDir, targetRel) {
+  let spec = path.posix.relative(fromDir, "/" + targetRel);
+  if (targetRel.endsWith(".ts")) spec = spec.replace(/\.ts$/, "");
+  return spec.startsWith(".") ? spec : "./" + spec;
 }
 
 function readPlan(root) {
@@ -145,12 +154,12 @@ function rewrite(sourceFile, cls, config, group) {
 }
 
 // Step P, in memory: move the closure of the seeds to the target file. Copy the bytes and add only "export".
-function moveToFile(root, config, sourceFile, targetRel, seeds) {
+function moveToFile(root, config, sourceFile, targetRel, seeds, extraStop = []) {
   // Import specifiers and spec paths use forward slashes on every OS, so they use the posix functions only.
   const srcDir = path.posix.dirname("/" + config.file);
   const tgtDir = path.posix.dirname("/" + targetRel);
   const tops = topLevel(sourceFile);
-  const { names: closure, stopHit } = closureOf(seeds, tops, config.stop);
+  const { names: closure, stopHit } = closureOf(seeds, tops, [...config.stop, ...extraStop]);
   if (stopHit) {
     throw inputError("refused " + stopHit.name + " uses " + stopHit.uses);
   }
@@ -158,6 +167,7 @@ function moveToFile(root, config, sourceFile, targetRel, seeds) {
     throw inputError(targetRel + ": nothing to move for " + seeds.join(", "));
   }
   const moved = closure.map((name) => tops.get(name));
+  const exportedSet = new Set();
   const imports = importTable(sourceFile);
   const declTypeOnly = new Set();
   for (const decl of sourceFile.getImportDeclarations()) {
@@ -172,11 +182,12 @@ function moveToFile(root, config, sourceFile, targetRel, seeds) {
     return relative.startsWith(".") ? relative : "./" + relative;
   };
   const full = sourceFile.getFullText();
-  const body = moved.map((statement) => {
+  const body = moved.map((statement, index) => {
     const raw = full.slice(statement.getPos(), statement.getEnd());
     let text = raw.replace(/^\s*\n/, "");
     const exported = typeof statement.hasExportKeyword === "function" && statement.hasExportKeyword();
-    if (!exported) {
+    if (exported) exportedSet.add(closure[index]);
+    else {
       const offset = statement.getStart() - statement.getPos() - (raw.length - text.length);
       text = text.slice(0, offset) + "export " + text.slice(offset);
     }
@@ -213,7 +224,9 @@ function moveToFile(root, config, sourceFile, targetRel, seeds) {
   for (const statement of moved.slice().reverse()) statement.remove();
   const still = new Set();
   for (const statement of sourceFile.getStatements()) {
-    if (!Node.isImportDeclaration(statement)) for (const name of identifiersOf(statement)) still.add(name);
+    if (Node.isImportDeclaration(statement)) continue;
+    if (Node.isExportDeclaration(statement) && statement.hasModuleSpecifier()) continue;
+    for (const name of identifiersOf(statement)) still.add(name);
   }
   const back = closure.filter((name) => still.has(name));
   for (const decl of sourceFile.getImportDeclarations()) {
@@ -236,19 +249,18 @@ function moveToFile(root, config, sourceFile, targetRel, seeds) {
     if (hadBindings && decl.getNamedImports().length === 0 && !decl.getDefaultImport() && !decl.getNamespaceImport()) decl.remove();
   }
   if (back.length > 0) {
-    let spec = path.posix.relative(srcDir, "/" + targetRel).replace(/\.ts$/, "");
-    if (!spec.startsWith(".")) spec = "./" + spec;
+    const spec = specRelative(srcDir, targetRel);
     const existing = sourceFile
       .getImportDeclarations()
       .find((decl) => decl.getModuleSpecifierValue() === spec && !decl.isTypeOnly() && !decl.getNamespaceImport());
     if (existing) existing.addNamedImports(back);
     else sourceFile.addImportDeclaration({ moduleSpecifier: spec, namedImports: back });
   }
-  return { names: closure, text };
+  return { names: closure, exported: closure.filter((name) => exportedSet.has(name)), text };
 }
 
 function normalizeInput(options) {
-  const { option, group, issue, base } = options ?? {};
+  const { option, group, issue, base, target } = options ?? {};
   if (typeof option !== "string" || option === "" || typeof group !== "string" || group === "") {
     throw inputError(USAGE);
   }
@@ -258,11 +270,41 @@ function normalizeInput(options) {
   if (issue !== undefined && !/^[1-9][0-9]*$/.test(String(issue))) {
     throw inputError("--issue must be a positive integer");
   }
-  return { option, group, base, issue: issue === undefined ? undefined : String(issue) };
+  return { option, group, base, target, issue: issue === undefined ? undefined : String(issue) };
 }
 
-export function step(root, config, options) {
-  const { option, group: groupName, base, issue } = normalizeInput(options);
+function moduleRefusedStops(sourceFile) {
+  const stops = [];
+  const refused = new Map();
+  for (const statement of sourceFile.getStatements()) {
+    const names = declNames(statement);
+    if (isDefaultExport(statement)) {
+      const label = names.length > 0 ? names[0] : "default";
+      refused.set(label, "export default");
+      for (const name of names) stops.push(name);
+    } else if (names.length > 1) {
+      for (const name of names) {
+        refused.set(name, "multiple declarators");
+        stops.push(name);
+      }
+    }
+  }
+  return { stops, refused };
+}
+
+function moduleExportsSet(sourceFile) {
+  const exported = new Set();
+  for (const statement of sourceFile.getStatements()) {
+    if (typeof statement.hasExportKeyword === "function" && statement.hasExportKeyword()) {
+      for (const name of declNames(statement)) exported.add(name);
+    }
+  }
+  return exported;
+}
+
+export function step(root, rawConfig, options) {
+  const { option, group: groupName, base, issue, target: targetName } = normalizeInput(options);
+  const config = targetName !== undefined || rawConfig.targets ? resolveTarget(rawConfig, targetName) : { ...rawConfig, target: null };
 
   // Checks before any change. Each one exits 2 with the reason.
   const needsIssue = Object.values(config.commitMessages).some((message) => message.includes("{issue}"));
@@ -270,6 +312,12 @@ export function step(root, config, options) {
     throw inputError("--issue is missing: a commit message holds {issue}");
   }
   const planData = readPlan(root);
+  if (config.mode === "module" && (planData.mode !== "module" || planData.file !== config.file)) {
+    throw inputError("the plan is for another mode or target. Run split:census and split:plan again.");
+  }
+  if (config.mode !== "module" && planData.mode === "module") {
+    throw inputError("the plan is for module mode. Run split:census and split:plan again.");
+  }
   const optionPlan = planData.options?.[option];
   if (!optionPlan) {
     throw inputError("no such option: " + option);
@@ -303,20 +351,54 @@ export function step(root, config, options) {
     throw withPrefix(error);
   }
   const { sourceFile, cls } = opened;
-  rewrite(sourceFile, cls, config, group);
-  const rewritten = sourceFile.getFullText();
+  let rewritten = null;
   const files = new Map();
   const movedTop = {};
-  for (const entry of sharedEntries) {
-    const seeds = entry.closure.filter((name) => topLevel(sourceFile).has(name));
-    if (seeds.length === 0) continue; // an earlier step moved it already
-    const result = moveToFile(root, config, sourceFile, entry.target, seeds);
-    files.set(entry.target, result.text);
-    for (const name of result.names) movedTop[name] = entry.target;
+  const reexports = {};
+  if (config.mode === "module") {
+    const { stops: refusedStops, refused } = moduleRefusedStops(sourceFile);
+    const exportedNow = moduleExportsSet(sourceFile);
+    const groupSeeds = group.seeds ?? [];
+    for (const seed of [...sharedEntries.flatMap((entry) => entry.closure), ...groupSeeds]) {
+      if (refused.has(seed)) throw inputError("refused " + seed + ": " + refused.get(seed));
+    }
+    const seedSet = new Set(groupSeeds);
+    const extraStop = [...refusedStops, ...[...exportedNow].filter((name) => option === "H" || !seedSet.has(name))];
+    for (const entry of sharedEntries) {
+      const seeds = entry.closure.filter((name) => topLevel(sourceFile).has(name));
+      if (seeds.length === 0) continue; // an earlier step moved it already
+      const result = moveToFile(root, config, sourceFile, entry.target, seeds, extraStop);
+      files.set(entry.target, result.text);
+      for (const name of result.names) movedTop[name] = entry.target;
+      for (const name of result.exported) reexports[name] = entry.target;
+    }
+    const own = moveToFile(root, config, sourceFile, group.target, groupSeeds, extraStop);
+    files.set(group.target, own.text);
+    for (const name of own.names) movedTop[name] = group.target;
+    for (const name of own.exported) reexports[name] = group.target;
+    const srcDir = path.posix.dirname("/" + config.file);
+    const byTarget = new Map();
+    for (const [name, targetRel] of Object.entries(reexports)) {
+      if (!byTarget.has(targetRel)) byTarget.set(targetRel, []);
+      byTarget.get(targetRel).push(name);
+    }
+    for (const [targetRel, names] of byTarget) {
+      sourceFile.addExportDeclaration({ moduleSpecifier: specRelative(srcDir, targetRel), namedExports: names });
+    }
+  } else {
+    rewrite(sourceFile, cls, config, group);
+    rewritten = sourceFile.getFullText();
+    for (const entry of sharedEntries) {
+      const seeds = entry.closure.filter((name) => topLevel(sourceFile).has(name));
+      if (seeds.length === 0) continue; // an earlier step moved it already
+      const result = moveToFile(root, config, sourceFile, entry.target, seeds);
+      files.set(entry.target, result.text);
+      for (const name of result.names) movedTop[name] = entry.target;
+    }
+    const own = moveToFile(root, config, sourceFile, group.target, [group.object]);
+    files.set(group.target, own.text);
+    for (const name of own.names) if (name !== group.object) movedTop[name] = group.target;
   }
-  const own = moveToFile(root, config, sourceFile, group.target, [group.object]);
-  files.set(group.target, own.text);
-  for (const name of own.names) if (name !== group.object) movedTop[name] = group.target;
   for (const target of files.keys()) {
     if (existsSync(path.join(root, target))) {
       throw inputError(target + ": already exists");
@@ -326,15 +408,33 @@ export function step(root, config, options) {
 
   const number = String(nextSpecNumber(root, config.stepsDir)).padStart(4, "0");
   const spec = posix(config.stepsDir, number + "-" + groupName + ".json");
-  const specData = {
-    option,
+  const specData =
+    config.mode === "module"
+      ? {
+          mode: "module",
+          ...(config.target ? { target: config.target } : {}),
+          file: config.file,
+          option,
+          group: groupName,
+          movedTop,
+          reexports,
+        }
+      : {
+          option,
+          group: groupName,
+          objects: { [group.object]: group.target },
+          movedTop,
+          methods: Object.fromEntries(group.methods.map((method) => [method, group.object])),
+        };
+  const stem = path.posix.basename(config.file, path.posix.extname(config.file));
+  const values = {
     group: groupName,
-    objects: { [group.object]: group.target },
-    movedTop,
-    methods: Object.fromEntries(group.methods.map((method) => [method, group.object])),
+    spec,
+    issue: issue ?? "",
+    target: config.target ?? stem,
+    targetDir: config.targetDir,
   };
-  const values = { group: groupName, spec, issue: issue ?? "" };
-  const rewriteMessage = fillMessage(config.commitMessages.rewrite, values);
+  const rewriteMessage = config.mode === "module" ? null : fillMessage(config.commitMessages.rewrite, values);
   const moveMessage = fillMessage(config.commitMessages.move, values);
 
   const reset = options?.reset ?? ((dir, head) => git(dir, "reset", "--hard", "-q", head));
@@ -343,11 +443,14 @@ export function step(root, config, options) {
   const createdFiles = [];
   const createdDirs = [];
   try {
-    // Commit R.
-    writeFileSync(path.join(root, config.file), rewritten);
-    git(root, "add", "--", config.file);
-    git(root, "commit", "-q", "-m", rewriteMessage);
-    const rewriteSha = git(root, "rev-parse", "HEAD");
+    const commits = [];
+    if (rewritten !== null) {
+      // Commit R.
+      writeFileSync(path.join(root, config.file), rewritten);
+      git(root, "add", "--", config.file);
+      git(root, "commit", "-q", "-m", rewriteMessage);
+      commits.push(git(root, "rev-parse", "HEAD"));
+    }
 
     // Commit P.
     writeFileSync(path.join(root, config.file), moved);
@@ -368,12 +471,14 @@ export function step(root, config, options) {
         stdio: ["ignore", "pipe", "pipe"],
       });
     } catch (error) {
-      throw new Error("the size baseline failed after commit R: " + reasonLine(error));
+      throw new Error(
+        (config.mode === "module" ? "the size baseline failed: " : "the size baseline failed after commit R: ") + reasonLine(error),
+      );
     }
     git(root, "add", "--", config.file, ...files.keys(), spec, SIZE_BASELINE);
     git(root, "commit", "-q", "-m", moveMessage);
-    const moveSha = git(root, "rev-parse", "HEAD");
-    return { spec, commits: [rewriteSha, moveSha] };
+    commits.push(git(root, "rev-parse", "HEAD"));
+    return { spec, commits };
   } catch (error) {
     let resetError = null;
     try {
@@ -405,7 +510,7 @@ export function parseArgs(argv) {
   const flags = {};
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
-    if (arg === "--issue" || arg === "--base") {
+    if (arg === "--issue" || arg === "--base" || arg === "--target") {
       const value = argv[i + 1];
       if (value === undefined) throw inputError(arg + " needs a value. " + USAGE);
       flags[arg.slice(2)] = value;
@@ -417,15 +522,16 @@ export function parseArgs(argv) {
     }
   }
   if (positional.length !== 2) throw inputError(USAGE);
-  return { option: positional[0], group: positional[1], issue: flags.issue, base: flags.base };
+  return { option: positional[0], group: positional[1], issue: flags.issue, base: flags.base, target: flags.target };
 }
 
 if (isMain(import.meta.url)) {
   await runMain(() => {
     try {
       const root = process.cwd();
-      const config = loadConfig(root);
-      const result = step(root, config, parseArgs(process.argv.slice(2)));
+      const parsed = parseArgs(process.argv.slice(2));
+      const config = resolveTarget(loadConfig(root), parsed.target);
+      const result = step(root, config, parsed);
       process.stdout.write(result.spec + "\n" + result.commits.map((sha) => sha.slice(0, 7)).join(" ") + "\n");
       return 0;
     } catch (error) {
