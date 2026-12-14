@@ -10,6 +10,13 @@
     "test": "pnpm --filter architecture-harness test",
     "size:check": "node script/size-ratchet.mjs check --base origin/main",
     "size:baseline": "node script/size-ratchet.mjs baseline --base origin/main",
-    "kit:drift": "pnpm dlx --package=architecture-harness@0.36.0 qc vendor --check size"
+    "kit:drift": "pnpm dlx --package=architecture-harness@0.37.0 qc vendor --check size split",
+    "split:census": "node script/split/census.mjs",
+    "split:plan": "node script/split/plan.mjs",
+    "split:step": "node script/split/step.mjs --base origin/main",
+    "split:verify": "node script/split/verify.mjs --base origin/main"
+  },
+  "devDependencies": {
+    "ts-morph": "28.0.0"
   }
 }

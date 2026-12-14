@@ -1,0 +1,29 @@
+{
+  "stepsDir": "split-steps",
+  "sizeScript": "script/size-ratchet.mjs",
+  "alsoAllowed": [],
+  "tsconfig": null,
+  "commitMessages": {
+    "move": "refactor(split): move {group} out of {target} ({spec})"
+  },
+  "targets": {
+    "check": {
+      "mode": "module",
+      "file": "packages/qc-harness/src/cli/check.mjs",
+      "targetDir": "packages/qc-harness/src/cli/check",
+      "stop": []
+    },
+    "tenant-predicate": {
+      "mode": "module",
+      "file": "packages/qc-harness/src/gates/tenant-predicate.mjs",
+      "targetDir": "packages/qc-harness/src/gates/tenant-predicate",
+      "stop": []
+    },
+    "config": {
+      "mode": "module",
+      "file": "packages/qc-harness/src/config.mjs",
+      "targetDir": "packages/qc-harness/src/config",
+      "stop": []
+    }
+  }
+}

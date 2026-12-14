@@ -135,8 +135,14 @@ jobs:
           if [[ "$EVENT" == pull_request ]]; then
             node script/size-ratchet.mjs check --base origin/main
           fi
+      # A split step needs the whole suite, so the label full-ci runs it on a pull request.
+      - name: verify a split step
+        if: matrix.os == 'ubuntu-latest' && github.event_name == 'pull_request'
+        env:
+          SPLIT_FULL_TESTS: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') && '1' || '0' }}
+        run: node script/split/verify.mjs --base origin/main
       - run: pnpm test
-        if: github.event_name == 'schedule' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (github.event.before == '' || github.event.before == '0000000000000000000000000000000000000000'))
+        if: github.event_name == 'schedule' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'full-ci')) || (github.event_name == 'push' && (github.event.before == '' || github.event.before == '0000000000000000000000000000000000000000'))
         env: { QC_REQUIRE_CHROME: "1" }
 
       # The kit must still be able to set up a repository from nothing.
