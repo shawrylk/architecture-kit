@@ -80,6 +80,23 @@ for (const [encoding, bytes, rule] of [
   }
 });
 
+test("valid UTF-8 replacement text passes run and both push scans", (t) => {
+  const r = repo(t);
+  r.put("base.md", "safe\n");
+  r.commit();
+  const before = guardHead(r.root);
+  r.git("commit", "--allow-empty", "-qm", "fix: explain the � character");
+  const oid = guardHead(r.root);
+  assert.deepEqual(checkRunCommits(r.root, before, {}), []);
+  for (const remote of [before, "0".repeat(40)]) {
+    const lines = [];
+    assert.equal(runCommitGuard({ ...defaults, root: r.root }, {
+      argv: ["--push", oid, remote], env: {}, say: (line) => lines.push(line),
+    }), 0);
+    assert.deepEqual(lines, []);
+  }
+});
+
 test("escaped backticks leave Japanese text visible to every scan", (t) => {
   const r = repo(t);
   r.put("base.md", "safe\n");

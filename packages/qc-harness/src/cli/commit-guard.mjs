@@ -180,12 +180,19 @@ function scanCommits(root, revisions, excluded, options, recordedRefs, recordedU
   if (commits.length) {
     const records = git(root, ["log", "--no-walk=unsorted", "--stdin", "--no-show-signature", "--no-notes", "--encoding=UTF-8", "-z", "--format=%H%n%B"],
       commits.map((entry) => entry.split(" ")[0]).join("\n") + "\n", null);
-    for (const record of records.toString("utf8").split("\0").filter(Boolean)) {
-      const separator = record.indexOf("\n");
-      const oid = record.slice(0, separator);
-      const message = record.slice(separator + 1);
-      if (message.includes("\ufffd")) invalidEncodings.add(oid);
-      messages.set(oid, message);
+    const decoder = new TextDecoder("utf-8", { fatal: true });
+    for (let start = 0; start < records.length;) {
+      const end = records.indexOf(0, start);
+      const record = records.subarray(start, end === -1 ? records.length : end);
+      start = end === -1 ? records.length : end + 1;
+      if (!record.length) continue;
+      const separator = record.indexOf(10);
+      const oid = record.subarray(0, separator).toString("ascii");
+      try {
+        messages.set(oid, decoder.decode(record).slice(separator + 1));
+      } catch {
+        invalidEncodings.add(oid);
+      }
     }
   }
   for (const entry of commits) {
