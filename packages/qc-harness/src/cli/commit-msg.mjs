@@ -60,9 +60,16 @@ export function lineScriptProblem(line, index, script) {
   let text = "";
   let offset = 0;
   for (let i = 0; i < runs.length; i++) {
-    const close = runs.findIndex((run, j) => j > i && run[0].length === runs[i][0].length);
+    let start = runs[i].index;
+    let backslashes = 0;
+    while (line[start - backslashes - 1] === "\\") backslashes++;
+    const escaped = backslashes % 2;
+    const length = runs[i][0].length - escaped;
+    if (!length) continue;
+    start += escaped;
+    const close = runs.findIndex((run, j) => j > i && run[0].length === length);
     if (close === -1) continue;
-    text += line.slice(offset, runs[i].index);
+    text += line.slice(offset, start);
     offset = runs[close].index + runs[close][0].length;
     i = close;
   }

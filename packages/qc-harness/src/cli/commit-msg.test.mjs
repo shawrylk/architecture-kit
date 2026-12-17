@@ -13,7 +13,7 @@ const TRAILER = "\n\nCo-Authored-By: Claude Opus 5.5 (1M context) <noreply@anthr
 
 function emptyDir(t) {
   const dir = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), "qc-commit-msg-")));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
   return dir;
 }
 
@@ -37,6 +37,24 @@ test("message diagnostics follow line order", async () => {
   const commitlint = await loadCommitlint(HARNESS);
   assert.deepEqual((await checkCommitMessage("fix: \u5199\u771f\u3092\u4fdd\u5b58\n\nRole: Admin", {}, commitlint))
     .map((problem) => problem.rule), ["english", "role"]);
+});
+
+test("the hook honors CommonMark escapes outside code spans", async (t) => {
+  for (const [message, count] of [
+    ["fix: \\`\u5199\u771f\\`", 1],
+    ["fix: \\\\\\`\u5199\u771f\\\\\\`", 1],
+    ["fix: \\\\`\u5199\u771f\\\\`", 0],
+    ["fix: `\u5199\u771f\\`", 0],
+    ["fix: \\``\u5199\u771f`", 0],
+  ]) {
+    assert.equal(messageScriptProblems(message).length, count);
+    const problems = await checkCommitMessage(message, {}, null);
+    assert.deepEqual(problems.map(({ rule }) => rule), count ? ["english"] : []);
+  }
+  const file = path.join(emptyDir(t), "COMMIT_EDITMSG");
+  writeFileSync(file, "fix: \\`\u5199\u771f\\`");
+  t.mock.method(console, "error", () => {});
+  assert.equal(await runCommitMsg({ root: HARNESS, commitMessage: { conventional: false }, language: {} }, file), 1);
 });
 
 test("a conventional subject passes, and a subject that is not one fails with commitlint's rule", async () => {

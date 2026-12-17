@@ -47,9 +47,13 @@ for (const [name, message, count] of [
 for (const [encoding, bytes, rule] of [
   ["EUC-JP", "a4a2", "commit-msg-english"],
   ["Shift_JIS", "82a0", "commit-msg-english"],
+  ["CP932", null],
+  ["CP932", "8eca905e", "commit-msg-english"],
+  ["CP932", "81", "commit-msg-encoding"],
   ["ISO-2022-JP", "1b244224221b2842", "commit-msg-english"],
   ["ISO-8859-1", null],
-  ["x-unknown", null, "commit-msg-encoding"],
+  ["x-unknown", "ff", "commit-msg-encoding"],
+  ["x-unknown", null],
   ["UTF-8", null],
   ["uTf-8", null],
   ["utf8", null],
@@ -73,6 +77,25 @@ for (const [encoding, bytes, rule] of [
       argv: ["--push", oid, remote], env: {}, say: (line) => lines.push(line),
     }), rule ? 4 : 0);
     assert.deepEqual(lines, rule ? [`qc commit-guard: guard refused: ${oid} (commit message): ${rule}`] : []);
+  }
+});
+
+test("escaped backticks leave Japanese text visible to every scan", (t) => {
+  const r = repo(t);
+  r.put("base.md", "safe\n");
+  r.commit();
+  const before = guardHead(r.root);
+  r.git("commit", "--allow-empty", "-qm", "fix: \\`\u5199\u771f\\`");
+  const oid = guardHead(r.root);
+  assert.deepEqual(checkRunCommits(r.root, before, {}), [
+    { commit: oid, path: "(commit message)", rule: "commit-msg-english" },
+  ]);
+  for (const remote of [before, "0".repeat(40)]) {
+    const lines = [];
+    assert.equal(runCommitGuard({ ...defaults, root: r.root }, {
+      argv: ["--push", oid, remote], env: {}, say: (line) => lines.push(line),
+    }), 4);
+    assert.deepEqual(lines, [`qc commit-guard: guard refused: ${oid} (commit message): commit-msg-english`]);
   }
 });
 
@@ -117,6 +140,9 @@ test("signed English objects pass run and push scans despite signature display c
   r.git("config", "gpg.program", stub);
   r.git("config", "log.showSignature", "true");
   r.git("config", "format.pretty", "raw");
+  r.git("config", "i18n.logOutputEncoding", "UTF-16");
+  r.git("notes", "add", "-m", "\u5199\u771f");
+  r.git("config", "notes.displayRef", "refs/notes/commits");
   assert.deepEqual(checkRunCommits(r.root, before, {}), []);
   assert.equal(runCommitGuard({ ...defaults, root: r.root }, { argv: ["--push", oid, before], env: {}, say: () => {} }), 0);
 });

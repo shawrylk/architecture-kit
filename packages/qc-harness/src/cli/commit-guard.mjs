@@ -178,28 +178,14 @@ function scanCommits(root, revisions, excluded, options, recordedRefs, recordedU
   const messages = new Map();
   const invalidEncodings = new Set();
   if (commits.length) {
-    const records = git(root, ["cat-file", "--batch"],
+    const records = git(root, ["log", "--no-walk=unsorted", "--stdin", "--no-show-signature", "--no-notes", "--encoding=UTF-8", "-z", "--format=%H%n%B"],
       commits.map((entry) => entry.split(" ")[0]).join("\n") + "\n", null);
-    let offset = 0;
-    while (offset < records.length) {
-      const end = records.indexOf(10, offset);
-      const [oid, type, size] = records.subarray(offset, end).toString("ascii").split(" ");
-      if (end < 0 || type !== "commit" || !/^\d+$/.test(size)) throw new Error("Invalid commit object batch header");
-      const start = end + 1;
-      const finish = start + Number(size);
-      if (finish >= records.length || records[finish] !== 10) throw new Error("Truncated commit object batch");
-      const object = records.subarray(start, finish);
-      const separator = object.indexOf("\n\n");
-      if (separator < 0) throw new Error("Commit object has no message separator");
-      const encoding = object.subarray(0, separator).toString("latin1").match(/^encoding (.*)$/m)?.[1] ?? "utf-8";
-      let decoder;
-      try { decoder = new TextDecoder(encoding); }
-      catch (error) {
-        if (!(error instanceof RangeError)) throw error;
-        invalidEncodings.add(oid);
-      }
-      if (decoder) messages.set(oid, decoder.decode(object.subarray(separator + 2)));
-      offset = finish + 1;
+    for (const record of records.toString("utf8").split("\0").filter(Boolean)) {
+      const separator = record.indexOf("\n");
+      const oid = record.slice(0, separator);
+      const message = record.slice(separator + 1);
+      if (message.includes("\ufffd")) invalidEncodings.add(oid);
+      messages.set(oid, message);
     }
   }
   for (const entry of commits) {
