@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { pathMatcher } from "../glob.mjs";
 import { findSecrets } from "./secret-patterns.mjs";
+import { messageScriptProblems } from "./commit-msg.mjs";
 
 /** Fragment: reads the brief's explicit exceptions to the protected path policy. */
 export function protectedAllow(brief) {
@@ -180,6 +181,11 @@ function scanCommits(root, revisions, excluded, options, recordedRefs, recordedU
     const paths = git(root, [...args, "--name-only", "-z", commit, "--"]).split("\0").filter(Boolean);
     const diff = git(root, [...args, "--unified=0", "--no-color", commit, "--"]);
     findings.push(...checkDiff(diff, { ...options, paths }).map((finding) => ({ ...finding, commit })));
+    const message = git(root, ["log", "-1", "--format=%B", commit]).split(/\r?\n/)
+      .filter((line) => !line.startsWith("#")).join("\n");
+    for (const problem of messageScriptProblems(message)) {
+      findings.push({ commit, path: "(commit message)", rule: `commit-msg-${problem.rule}` });
+    }
   }
   return findings;
 }

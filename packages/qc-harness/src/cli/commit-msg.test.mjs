@@ -5,7 +5,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { defaults } from "../config.mjs";
-import { INSTALL_HINT, checkCommitMessage, loadCommitlint, runCommitMsg } from "./commit-msg.mjs";
+import { INSTALL_HINT, checkCommitMessage, loadCommitlint, messageScriptProblems, runCommitMsg } from "./commit-msg.mjs";
 
 // The harness package installs commitlint as a dev dependency, as an adopting repository would.
 const HARNESS = fileURLToPath(new URL("../..", import.meta.url));
@@ -16,6 +16,17 @@ function emptyDir(t) {
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
+
+test("the synchronous script rule defaults to CJK and honors selected scripts", () => {
+  assert.deepEqual(messageScriptProblems("fix: save the photo"), []);
+  assert.deepEqual(messageScriptProblems("fix: save the photo\n\n\u5199\u771f\u3092\u4fdd\u5b58"), [
+    { rule: "english", detail: "line 3 is not English. A commit message is English." },
+  ]);
+  assert.deepEqual(messageScriptProblems("fix: \u5199\u771f\u3092\u4fdd\u5b58", ["fullwidth"]), []);
+  assert.deepEqual(messageScriptProblems("fix: \uff08photo\uff09", ["fullwidth"]), [
+    { rule: "english", detail: "line 1 is not English. A commit message is English." },
+  ]);
+});
 
 test("a conventional subject passes, and a subject that is not one fails with commitlint's rule", async () => {
   const commitlint = await loadCommitlint(HARNESS);
