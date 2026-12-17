@@ -161,7 +161,9 @@ for (const [name, message, count] of [
   ["Japanese subject", "fix: \u5199\u771f\u3092\u4fdd\u5b58", 1],
   ["English message", "An English subject\n\nRole: Admin", 0],
   ["Japanese body", "fix: save the photo\n\n\u5199\u771f\u3092\u4fdd\u5b58", 1],
-  ["Japanese comments", "fix: save the photo\n\n# \u5199\u771f\u3092\u4fdd\u5b58", 0],
+  ["Japanese comments", "fix: save the photo\n\n# \u5199\u771f\u3092\u4fdd\u5b58", 1],
+  ["Japanese hash subject", "# \u5199\u771f\u3092\u4fdd\u5b58", 1],
+  ["quoted Japanese UI", "fix: save the photo\n\nChange `\u5199\u771f\u3092\u4fdd\u5b58` to `Save photo`.", 0],
   ["multiple Japanese lines", "fix: \u5199\u771f\n\n\u4fdd\u5b58", 2],
 ]) test(`a run scans the commit message: ${name}`, (t) => {
   const r = repo(t);

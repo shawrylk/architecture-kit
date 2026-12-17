@@ -175,15 +175,21 @@ function scanCommits(root, revisions, excluded, options, recordedRefs, recordedU
   const input = [...new Set(revisions), ...[...boundary].map((oid) => `^${oid}`)].join("\n") + "\n";
   const commits = git(root, ["rev-list", "--reverse", "--parents", "--stdin"], input).trim().split("\n").filter(Boolean);
   const findings = [];
+  const messages = new Map();
+  if (commits.length) {
+    const records = git(root, ["log", "--no-walk", "--format=%H%x00%B%x00", "--stdin"],
+      commits.map((entry) => entry.split(" ")[0]).join("\n") + "\n").split("\0");
+    for (let index = 0; index + 1 < records.length; index += 2) {
+      messages.set(records[index].trim(), records[index + 1]);
+    }
+  }
   for (const entry of commits) {
     const [commit, ...parents] = entry.split(" ");
     const args = ["show", "--format=", "--root", ...(parents.length > 1 ? [mergeDiff(root)] : []), "--src-prefix=a/", "--dst-prefix=b/", "--no-ext-diff", "--no-textconv", "--no-renames"];
     const paths = git(root, [...args, "--name-only", "-z", commit, "--"]).split("\0").filter(Boolean);
     const diff = git(root, [...args, "--unified=0", "--no-color", commit, "--"]);
     findings.push(...checkDiff(diff, { ...options, paths }).map((finding) => ({ ...finding, commit })));
-    const message = git(root, ["log", "-1", "--format=%B", commit]).split(/\r?\n/)
-      .filter((line) => !line.startsWith("#")).join("\n");
-    for (const problem of messageScriptProblems(message)) {
+    for (const problem of messageScriptProblems(messages.get(commit))) {
       findings.push({ commit, path: "(commit message)", rule: `commit-msg-${problem.rule}` });
     }
   }

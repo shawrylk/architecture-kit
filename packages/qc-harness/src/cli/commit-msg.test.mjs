@@ -28,6 +28,17 @@ test("the synchronous script rule defaults to CJK and honors selected scripts", 
   ]);
 });
 
+test("the hook allows Japanese UI strings in inline code spans", async () => {
+  const commitlint = await loadCommitlint(HARNESS);
+  assert.deepEqual(await checkCommitMessage("fix: save the photo\n\nChange `\u5199\u771f\u3092\u4fdd\u5b58` to `Save photo`.", {}, commitlint), []);
+});
+
+test("message diagnostics follow line order", async () => {
+  const commitlint = await loadCommitlint(HARNESS);
+  assert.deepEqual((await checkCommitMessage("fix: \u5199\u771f\u3092\u4fdd\u5b58\n\nRole: Admin", {}, commitlint))
+    .map((problem) => problem.rule), ["english", "role"]);
+});
+
 test("a conventional subject passes, and a subject that is not one fails with commitlint's rule", async () => {
   const commitlint = await loadCommitlint(HARNESS);
   assert.deepEqual(await checkCommitMessage("feat(cli): add qc pr-check\n", {}, commitlint), []);

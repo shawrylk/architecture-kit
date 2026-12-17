@@ -54,12 +54,20 @@ export async function loadCommitlint(root) {
   return { lint: await importPath(lintPath), rules: config.rules, parserOpts: await parserOptions(configPath, config.parserPreset) };
 }
 
+/** Fragment: checks a message line outside single-backtick code spans. */
+function lineScriptProblem(line, index, script) {
+  return script.test(line.replace(/(?<!`)`[^`]*`(?!`)/g, ""))
+    ? { rule: "english", detail: `line ${index + 1} is not English. A commit message is English.` }
+    : null;
+}
+
 /** Fragment: checks message lines against the selected scripts. */
 export function messageScriptProblems(message, scripts = ["cjk"]) {
   const script = scriptPattern(scripts);
   const problems = [];
   message.split("\n").forEach((line, index) => {
-    if (script.test(line)) problems.push({ rule: "english", detail: `line ${index + 1} is not English. A commit message is English.` });
+    const problem = lineScriptProblem(line, index, script);
+    if (problem) problems.push(problem);
   });
   return problems;
 }
@@ -83,12 +91,14 @@ export async function checkCommitMessage(raw, options, commitlint) {
     const report = await commitlint.lint(message, commitlint.rules, commitlint.parserOpts ? { parserOpts: commitlint.parserOpts } : {});
     for (const error of report.errors) problems.push({ rule: `conventional/${error.name}`, detail: error.message });
   }
+  const script = scriptPattern(options.scripts ?? ["cjk"]);
   message.split("\n").forEach((line, index) => {
+    const problem = lineScriptProblem(line, index, script);
+    if (problem) problems.push(problem);
     if (line.startsWith("Role:") && !ROLES.includes(line.slice(5).trim())) {
       problems.push({ rule: "role", detail: `line ${index + 1} must use Role: Coder, Role: Reviewer or Role: Leader.` });
     }
   });
-  problems.push(...messageScriptProblems(message, options.scripts ?? ["cjk"]));
   if (options.attribution === true && !TRAILER.test(message)) {
     problems.push({ rule: "attribution", detail: "the message has no Co-Authored-By trailer, and commitMessage.attribution requires one." });
   }
