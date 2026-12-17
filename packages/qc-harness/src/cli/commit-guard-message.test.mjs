@@ -44,10 +44,12 @@ for (const [name, message, count] of [
   })));
 });
 
-for (const [encoding, bytes] of [
-  ["EUC-JP", "a4a2"],
-  ["Shift_JIS", "82a0"],
-  ["ISO-2022-JP", "1b244224221b2842"],
+for (const [encoding, bytes, rule] of [
+  ["EUC-JP", "a4a2", "commit-msg-english"],
+  ["Shift_JIS", "82a0", "commit-msg-english"],
+  ["ISO-2022-JP", "1b244224221b2842", "commit-msg-english"],
+  ["ISO-8859-1", null],
+  ["x-unknown", null, "commit-msg-encoding"],
   ["UTF-8", null],
   ["uTf-8", null],
   ["utf8", null],
@@ -58,19 +60,19 @@ for (const [encoding, bytes] of [
   const before = guardHead(r.root);
   const tree = r.git("rev-parse", "HEAD^{tree}").trim();
   const header = `tree ${tree}\nparent ${before}\nauthor Guard <guard@example.test> 1700000000 +0000\ncommitter Guard <guard@example.test> 1700000000 +0000\nencoding ${encoding}\n\n`;
-  const message = bytes ? Buffer.concat([Buffer.from("fix: "), Buffer.from(bytes, "hex"), Buffer.from("\n\n\u5199\u771f\n")]) : Buffer.from("fix: save the photo\n");
+  const message = bytes ? Buffer.concat([Buffer.from("fix: "), Buffer.from(bytes, "hex"), Buffer.from("\n")]) : Buffer.from("fix: save the photo\n");
   const oid = execFileSync("git", ["hash-object", "-t", "commit", "-w", "--stdin"], {
     cwd: r.root, input: Buffer.concat([Buffer.from(header), message]), encoding: "utf8",
   }).trim();
   r.git("update-ref", "HEAD", oid);
-  const findings = bytes ? [{ commit: oid, path: "(commit message)", rule: "commit-msg-encoding" }] : [];
+  const findings = rule ? [{ commit: oid, path: "(commit message)", rule }] : [];
   assert.deepEqual(checkRunCommits(r.root, before, {}), findings);
   for (const remote of [before, "0".repeat(40)]) {
     const lines = [];
     assert.equal(runCommitGuard({ ...defaults, root: r.root }, {
       argv: ["--push", oid, remote], env: {}, say: (line) => lines.push(line),
-    }), bytes ? 4 : 0);
-    assert.deepEqual(lines, bytes ? [`qc commit-guard: guard refused: ${oid} (commit message): commit-msg-encoding`] : []);
+    }), rule ? 4 : 0);
+    assert.deepEqual(lines, rule ? [`qc commit-guard: guard refused: ${oid} (commit message): ${rule}`] : []);
   }
 });
 

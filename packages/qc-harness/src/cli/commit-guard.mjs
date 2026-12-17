@@ -191,9 +191,14 @@ function scanCommits(root, revisions, excluded, options, recordedRefs, recordedU
       const object = records.subarray(start, finish);
       const separator = object.indexOf("\n\n");
       if (separator < 0) throw new Error("Commit object has no message separator");
-      const encodings = object.subarray(0, separator).toString("latin1").matchAll(/^encoding (.*)$/gm);
-      if ([...encodings].some(([, encoding]) => !/^utf-?8$/i.test(encoding))) invalidEncodings.add(oid);
-      messages.set(oid, object.subarray(separator + 2).toString("utf8"));
+      const encoding = object.subarray(0, separator).toString("latin1").match(/^encoding (.*)$/m)?.[1] ?? "utf-8";
+      let decoder;
+      try { decoder = new TextDecoder(encoding); }
+      catch (error) {
+        if (!(error instanceof RangeError)) throw error;
+        invalidEncodings.add(oid);
+      }
+      if (decoder) messages.set(oid, decoder.decode(object.subarray(separator + 2)));
       offset = finish + 1;
     }
   }
