@@ -5,7 +5,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { defaults } from "../config.mjs";
-import { INSTALL_HINT, checkCommitMessage, loadCommitlint, runCommitMsg } from "./commit-msg.mjs";
+import { INSTALL_HINT, checkCommitMessage, loadCommitlint, messageScriptProblems, runCommitMsg } from "./commit-msg.mjs";
 
 // The harness package installs commitlint as a dev dependency, as an adopting repository would.
 const HARNESS = fileURLToPath(new URL("../..", import.meta.url));
@@ -13,9 +13,49 @@ const TRAILER = "\n\nCo-Authored-By: Claude Opus 5.5 (1M context) <noreply@anthr
 
 function emptyDir(t) {
   const dir = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), "qc-commit-msg-")));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
   return dir;
 }
+
+test("the synchronous script rule defaults to CJK and honors selected scripts", () => {
+  assert.deepEqual(messageScriptProblems("fix: save the photo"), []);
+  assert.deepEqual(messageScriptProblems("fix: save the photo\n\n\u5199\u771f\u3092\u4fdd\u5b58"), [
+    { rule: "english", detail: "line 3 is not English. A commit message is English." },
+  ]);
+  assert.deepEqual(messageScriptProblems("fix: \u5199\u771f\u3092\u4fdd\u5b58", ["fullwidth"]), []);
+  assert.deepEqual(messageScriptProblems("fix: \uff08photo\uff09", ["fullwidth"]), [
+    { rule: "english", detail: "line 1 is not English. A commit message is English." },
+  ]);
+});
+
+test("the hook allows Japanese UI strings in inline code spans", async () => {
+  const commitlint = await loadCommitlint(HARNESS);
+  assert.deepEqual(await checkCommitMessage("fix: save the photo\n\nChange `\u5199\u771f\u3092\u4fdd\u5b58` to `Save photo`.", {}, commitlint), []);
+});
+
+test("message diagnostics follow line order", async () => {
+  const commitlint = await loadCommitlint(HARNESS);
+  assert.deepEqual((await checkCommitMessage("fix: \u5199\u771f\u3092\u4fdd\u5b58\n\nRole: Admin", {}, commitlint))
+    .map((problem) => problem.rule), ["english", "role"]);
+});
+
+test("the hook honors CommonMark escapes outside code spans", async (t) => {
+  for (const [message, count] of [
+    ["fix: \\`\u5199\u771f\\`", 1],
+    ["fix: \\\\\\`\u5199\u771f\\\\\\`", 1],
+    ["fix: \\\\`\u5199\u771f\\\\`", 0],
+    ["fix: `\u5199\u771f\\`", 0],
+    ["fix: \\``\u5199\u771f`", 0],
+  ]) {
+    assert.equal(messageScriptProblems(message).length, count);
+    const problems = await checkCommitMessage(message, {}, null);
+    assert.deepEqual(problems.map(({ rule }) => rule), count ? ["english"] : []);
+  }
+  const file = path.join(emptyDir(t), "COMMIT_EDITMSG");
+  writeFileSync(file, "fix: \\`\u5199\u771f\\`");
+  t.mock.method(console, "error", () => {});
+  assert.equal(await runCommitMsg({ root: HARNESS, commitMessage: { conventional: false }, language: {} }, file), 1);
+});
 
 test("a conventional subject passes, and a subject that is not one fails with commitlint's rule", async () => {
   const commitlint = await loadCommitlint(HARNESS);

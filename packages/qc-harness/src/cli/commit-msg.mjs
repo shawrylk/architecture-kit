@@ -54,6 +54,41 @@ export async function loadCommitlint(root) {
   return { lint: await importPath(lintPath), rules: config.rules, parserOpts: await parserOptions(configPath, config.parserPreset) };
 }
 
+/** Fragment: checks a message line outside matching backtick runs. */
+export function lineScriptProblem(line, index, script) {
+  const runs = [...line.matchAll(/`+/g)];
+  let text = "";
+  let offset = 0;
+  for (let i = 0; i < runs.length; i++) {
+    let start = runs[i].index;
+    let backslashes = 0;
+    while (line[start - backslashes - 1] === "\\") backslashes++;
+    const escaped = backslashes % 2;
+    const length = runs[i][0].length - escaped;
+    if (!length) continue;
+    start += escaped;
+    const close = runs.findIndex((run, j) => j > i && run[0].length === length);
+    if (close === -1) continue;
+    text += line.slice(offset, start);
+    offset = runs[close].index + runs[close][0].length;
+    i = close;
+  }
+  return script.test(text + line.slice(offset))
+    ? { rule: "english", detail: `line ${index + 1} is not English. A commit message is English.` }
+    : null;
+}
+
+/** Fragment: checks message lines against the selected scripts. */
+export function messageScriptProblems(message, scripts = ["cjk"]) {
+  const script = scriptPattern(scripts);
+  const problems = [];
+  message.split("\n").forEach((line, index) => {
+    const problem = lineScriptProblem(line, index, script);
+    if (problem) problems.push(problem);
+  });
+  return problems;
+}
+
 /**
  * @param {string} raw the message file as git wrote it
  * @param {{conventional?: boolean, attribution?: boolean, scripts?: string[]}} options
@@ -78,7 +113,8 @@ export async function checkCommitMessage(raw, options, commitlint) {
     if (line.startsWith("Role:") && !ROLES.includes(line.slice(5).trim())) {
       problems.push({ rule: "role", detail: `line ${index + 1} must use Role: Coder, Role: Reviewer or Role: Leader.` });
     }
-    if (script.test(line)) problems.push({ rule: "english", detail: `line ${index + 1} is not English. A commit message is English.` });
+    const problem = lineScriptProblem(line, index, script);
+    if (problem) problems.push(problem);
   });
   if (options.attribution === true && !TRAILER.test(message)) {
     problems.push({ rule: "attribution", detail: "the message has no Co-Authored-By trailer, and commitMessage.attribution requires one." });
