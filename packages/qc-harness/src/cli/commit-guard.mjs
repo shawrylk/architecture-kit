@@ -176,6 +176,7 @@ function scanCommits(root, revisions, excluded, options, recordedRefs, recordedU
   const commits = git(root, ["rev-list", "--reverse", "--parents", "--stdin"], input).trim().split("\n").filter(Boolean);
   const findings = [];
   const messages = new Map();
+  const invalidEncodings = new Set();
   if (commits.length) {
     const records = git(root, ["cat-file", "--batch"],
       commits.map((entry) => entry.split(" ")[0]).join("\n") + "\n", null);
@@ -190,6 +191,8 @@ function scanCommits(root, revisions, excluded, options, recordedRefs, recordedU
       const object = records.subarray(start, finish);
       const separator = object.indexOf("\n\n");
       if (separator < 0) throw new Error("Commit object has no message separator");
+      const encodings = object.subarray(0, separator).toString("latin1").matchAll(/^encoding (.*)$/gm);
+      if ([...encodings].some(([, encoding]) => !/^utf-?8$/i.test(encoding))) invalidEncodings.add(oid);
       messages.set(oid, object.subarray(separator + 2).toString("utf8"));
       offset = finish + 1;
     }
@@ -200,6 +203,10 @@ function scanCommits(root, revisions, excluded, options, recordedRefs, recordedU
     const paths = git(root, [...args, "--name-only", "-z", commit, "--"]).split("\0").filter(Boolean);
     const diff = git(root, [...args, "--unified=0", "--no-color", commit, "--"]);
     findings.push(...checkDiff(diff, { ...options, paths }).map((finding) => ({ ...finding, commit })));
+    if (invalidEncodings.has(commit)) {
+      findings.push({ commit, path: "(commit message)", rule: "commit-msg-encoding" });
+      continue;
+    }
     for (const problem of messageScriptProblems(messages.get(commit))) {
       findings.push({ commit, path: "(commit message)", rule: `commit-msg-${problem.rule}` });
     }
