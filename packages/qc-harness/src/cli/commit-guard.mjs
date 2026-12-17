@@ -97,14 +97,14 @@ function mergeDiff(root) {
 }
 
 /** Resource: reads Git without external diff drivers, text converters, or rename folding. */
-function git(root, args, input) {
+function git(root, args, input, encoding = "utf8") {
   const remote = args[0] === "ls-remote";
   const words = ["-c", "core.quotePath=false", ...(root === null ? [] : ["-C", root]), ...args];
   const directory = root === null ? mkdtempSync(path.join(os.tmpdir(), "qc-guard-base-")) : null;
   try {
     return execFileSync(remote ? process.execPath : "git",
       remote ? ["-e", remoteReadScript, "--", "24000", "5000", "git", ...words] : words, {
-      encoding: "utf8", input, stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024, windowsHide: true,
+      encoding, input, stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024, windowsHide: true,
       ...(directory === null ? {} : { cwd: directory }),
       ...(remote ? { timeout: 30_000, env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" } } : {}),
     });
@@ -177,10 +177,21 @@ function scanCommits(root, revisions, excluded, options, recordedRefs, recordedU
   const findings = [];
   const messages = new Map();
   if (commits.length) {
-    const records = git(root, ["log", "--no-walk", "--format=%H%x00%B%x00", "--stdin"],
-      commits.map((entry) => entry.split(" ")[0]).join("\n") + "\n").split("\0");
-    for (let index = 0; index + 1 < records.length; index += 2) {
-      messages.set(records[index].trim(), records[index + 1]);
+    const records = git(root, ["cat-file", "--batch"],
+      commits.map((entry) => entry.split(" ")[0]).join("\n") + "\n", null);
+    let offset = 0;
+    while (offset < records.length) {
+      const end = records.indexOf(10, offset);
+      const [oid, type, size] = records.subarray(offset, end).toString("ascii").split(" ");
+      if (end < 0 || type !== "commit" || !/^\d+$/.test(size)) throw new Error("Invalid commit object batch header");
+      const start = end + 1;
+      const finish = start + Number(size);
+      if (finish >= records.length || records[finish] !== 10) throw new Error("Truncated commit object batch");
+      const object = records.subarray(start, finish);
+      const separator = object.indexOf("\n\n");
+      if (separator < 0) throw new Error("Commit object has no message separator");
+      messages.set(oid, object.subarray(separator + 2).toString("utf8"));
+      offset = finish + 1;
     }
   }
   for (const entry of commits) {

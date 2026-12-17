@@ -54,9 +54,19 @@ export async function loadCommitlint(root) {
   return { lint: await importPath(lintPath), rules: config.rules, parserOpts: await parserOptions(configPath, config.parserPreset) };
 }
 
-/** Fragment: checks a message line outside single-backtick code spans. */
-function lineScriptProblem(line, index, script) {
-  return script.test(line.replace(/(?<!`)`[^`]*`(?!`)/g, ""))
+/** Fragment: checks a message line outside matching backtick runs. */
+export function lineScriptProblem(line, index, script) {
+  const runs = [...line.matchAll(/`+/g)];
+  let text = "";
+  let offset = 0;
+  for (let i = 0; i < runs.length; i++) {
+    const close = runs.findIndex((run, j) => j > i && run[0].length === runs[i][0].length);
+    if (close === -1) continue;
+    text += line.slice(offset, runs[i].index);
+    offset = runs[close].index + runs[close][0].length;
+    i = close;
+  }
+  return script.test(text + line.slice(offset))
     ? { rule: "english", detail: `line ${index + 1} is not English. A commit message is English.` }
     : null;
 }
@@ -93,11 +103,11 @@ export async function checkCommitMessage(raw, options, commitlint) {
   }
   const script = scriptPattern(options.scripts ?? ["cjk"]);
   message.split("\n").forEach((line, index) => {
-    const problem = lineScriptProblem(line, index, script);
-    if (problem) problems.push(problem);
     if (line.startsWith("Role:") && !ROLES.includes(line.slice(5).trim())) {
       problems.push({ rule: "role", detail: `line ${index + 1} must use Role: Coder, Role: Reviewer or Role: Leader.` });
     }
+    const problem = lineScriptProblem(line, index, script);
+    if (problem) problems.push(problem);
   });
   if (options.attribution === true && !TRAILER.test(message)) {
     problems.push({ rule: "attribution", detail: "the message has no Co-Authored-By trailer, and commitMessage.attribution requires one." });

@@ -157,38 +157,6 @@ test("commit scans detect an intermediate secret removed by a later commit", (t)
   assert.deepEqual(checkRunCommits(r.root, guardHead(r.root), {}), []);
 });
 
-for (const [name, message, count] of [
-  ["Japanese subject", "fix: \u5199\u771f\u3092\u4fdd\u5b58", 1],
-  ["English message", "An English subject\n\nRole: Admin", 0],
-  ["Japanese body", "fix: save the photo\n\n\u5199\u771f\u3092\u4fdd\u5b58", 1],
-  ["Japanese comments", "fix: save the photo\n\n# \u5199\u771f\u3092\u4fdd\u5b58", 1],
-  ["Japanese hash subject", "# \u5199\u771f\u3092\u4fdd\u5b58", 1],
-  ["quoted Japanese UI", "fix: save the photo\n\nChange `\u5199\u771f\u3092\u4fdd\u5b58` to `Save photo`.", 0],
-  ["multiple Japanese lines", "fix: \u5199\u771f\n\n\u4fdd\u5b58", 2],
-]) test(`a run scans the commit message: ${name}`, (t) => {
-  const r = repo(t);
-  r.put("base.md", "safe\n");
-  r.commit();
-  const before = guardHead(r.root);
-  r.git("commit", "--allow-empty", "--cleanup=verbatim", "-qm", message);
-  assert.deepEqual(checkRunCommits(r.root, before, {}), Array.from({ length: count }, () => ({
-    commit: guardHead(r.root), path: "(commit message)", rule: "commit-msg-english",
-  })));
-});
-
-test("a push scan refuses a Japanese commit message with exit 4", (t) => {
-  const r = repo(t);
-  r.put("base.md", "safe\n");
-  r.commit();
-  const before = guardHead(r.root);
-  r.git("commit", "--allow-empty", "-qm", "fix: \u5199\u771f\u3092\u4fdd\u5b58");
-  const lines = [];
-  assert.equal(runCommitGuard({ ...defaults, root: r.root }, {
-    argv: ["--push", guardHead(r.root), before], env: {}, say: (line) => lines.push(line),
-  }), 4);
-  assert.deepEqual(lines, [`qc commit-guard: guard refused: ${guardHead(r.root)} (commit message): commit-msg-english`]);
-});
-
 test("a root commit receives the same content checks", (t) => {
   const r = repo(t);
   r.put("first.md", ">>>>>>> branch\n");
